@@ -106,8 +106,9 @@ START_IMG_URL = getenv(
 )
 
 PING_IMG_URL = getenv(
-    "PING_IMG_URL", "https://graph.org/file/031e1f32241b8b49929b2-c04f582e2f8d4265f4.jpg"
+    "PING_IMG_URL", "https://deposit.pictures/media/images/84/5c/e2/845ce2a18d0340789d9c21bb413ac89b.jpg"
 )
+
 PLAYLIST_IMG_URL = "https://envs.sh/W_z.jpg"
 STATS_IMG_URL = "https://telegra.ph/file/4dd9e2c231eaf7c290404.jpg"
 TELEGRAM_AUDIO_URL = "https://graph.org//file/2f7debf856695e0ef0607.png"
