@@ -102,8 +102,9 @@ confirmer = {}
 
 
 START_IMG_URL = getenv(
-    "START_IMG_URL", "https://graph.org/file/ea106dff4392a8b2d1029-6144714a8899cab77c.jpg"
+    "START_IMG_URL", "https://deposit.pictures/media/images/9c/62/21/9c62219abdaa49be9313f9c6692afcde.jpg"
 )
+
 PING_IMG_URL = getenv(
     "PING_IMG_URL", "https://graph.org/file/031e1f32241b8b49929b2-c04f582e2f8d4265f4.jpg"
 )
