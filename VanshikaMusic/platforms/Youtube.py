@@ -22,9 +22,19 @@ from pyrogram.types import Message
 from youtubesearchpython.__future__ import VideosSearch, Playlist
 import aiohttp
 
-API_URL = os.environ.get("SHRUTI_API_URL", "https://api.shrutibots.in")
-
-API_KEY = os.environ.get("SHRUTI_API_KEY", "ShrutiBotsy9BWPiY09kmQQHVz9sGp")
+# Primary + Backup APIs (pehle RiteshYT try karega, fail hone par ShrutiBots)
+APIS = [
+    {
+        "name": "RiteshYT",
+        "url": os.environ.get("RITESH_API_URL", "https://www.riteshyt.in").rstrip("/"),
+        "key": os.environ.get("RITESH_API_KEY", "riteshfreebc99c783c5578a138b9d5aec"),
+    },
+    {
+        "name": "ShrutiBots",
+        "url": os.environ.get("SHRUTI_API_URL", "https://api.shrutibots.in").rstrip("/"),
+        "key": os.environ.get("SHRUTI_API_KEY", "ShrutiBotsy9BWPiY09kmQQHVz9sGp"),
+    },
+]
 
 DOWNLOAD_DIR = "downloads"
 CACHE_CHANNEL = int(os.environ.get("CACHE_CHANNEL", "-1005843641506") or 0)
@@ -33,6 +43,41 @@ CACHE_CHANNEL = int(os.environ.get("CACHE_CHANNEL", "-1005843641506") or 0)
 def time_to_seconds(time):
     stringt = str(time)
     return sum(int(x) * 60 ** i for i, x in enumerate(reversed(stringt.split(":"))))
+
+
+def extract_video_id(link: str) -> str:
+    if not link:
+        return ""
+    link = link.strip()
+    match = re.search(r"(?:v=|youtu\.be/|shorts/|embed/)([0-9A-Za-z_-]{11})", link)
+    if match:
+        return match.group(1)
+    if re.fullmatch(r"[0-9A-Za-z_-]{11}", link):
+        return link
+    return link.split("v=")[-1].split("&")[0]
+
+
+def _is_valid_media_file(file_path: str) -> bool:
+    if not file_path or not os.path.exists(file_path):
+        return False
+    if os.path.getsize(file_path) < 10240:  # 10 KB se chhoti file aksar error page hoti hai
+        return False
+    try:
+        with open(file_path, "rb") as f:
+            head = f.read(32).lstrip().lower()
+        if head.startswith((b"{", b"[", b"<html", b"<!doctype", b"error")):
+            return False
+    except Exception:
+        return False
+    return True
+
+
+def _safe_remove(file_path: str):
+    if file_path and os.path.exists(file_path):
+        try:
+            os.remove(file_path)
+        except Exception:
+            pass
 
 
 async def _get_cache_channel():
@@ -69,8 +114,8 @@ async def _upload_to_cache(video_id: str, media_type: str, file_path: str):
                 {"$set": {"chat_id": channel_id, "message_id": sent.id}},
                 upsert=True,
             )
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[Cache Upload Error] {e}")
 
 
 async def _download_from_cache(video_id: str, media_type: str, file_path: str):
@@ -89,93 +134,201 @@ async def _download_from_cache(video_id: str, media_type: str, file_path: str):
             return None
 
         downloaded = await app.download_media(msg, file_name=file_path)
-        if downloaded and os.path.exists(downloaded) and os.path.getsize(downloaded) > 0:
+        if _is_valid_media_file(downloaded):
             return downloaded
+        _safe_remove(downloaded)
         return None
     except Exception:
         return None
+
+
+async def _save_response_to_file(resp: aiohttp.ClientResponse, file_path: str) -> bool:
+    with open(file_path, "wb") as f:
+        async for chunk in resp.content.iter_chunked(131072):
+            f.write(chunk)
+    if _is_valid_media_file(file_path):
+        return True
+    _safe_remove(file_path)
+    return False
+
+
+def _extract_download_url_from_json(data: dict, api_url: str, video_id: str, media_type: str):
+    if not isinstance(data, dict):
+        return None
+
+    # Direct link keys check karo
+    for key in ("link", "download_url", "url", "stream_url", "audio", "video", "file"):
+        val = data.get(key)
+        if isinstance(val, str) and val.startswith("http"):
+            return val
+
+    # Nested dict (jaise {"data": {"url": "..."}} ya {"result": {"link": "..."}})
+    for parent in ("data", "result", "response"):
+        nested = data.get(parent)
+        if isinstance(nested, dict):
+            for key in ("link", "download_url", "url", "stream_url", "audio", "video"):
+                val = nested.get(key)
+                if isinstance(val, str) and val.startswith("http"):
+                    return val
+
+    # Token-based stream (ShrutiBots style)
+    token = data.get("download_token") or data.get("token")
+    if token:
+        return f"{api_url}/stream/{video_id}?type={media_type}&token={token}"
+
+    return None
+
+
+async def _download_via_single_api(
+    session: aiohttp.ClientSession,
+    api: dict,
+    video_id: str,
+    media_type: str,
+    file_path: str,
+    timeout_sec: int,
+) -> bool:
+    api_name = api["name"]
+    api_url = api["url"]
+    api_key = api["key"]
+    full_yt_url = f"https://www.youtube.com/watch?v={video_id}"
+
+    # Alag-alag API formats try karenge (video_id + api_key, ya full url + key)
+    attempts = [
+        (f"{api_url}/download", {"url": video_id, "type": media_type, "api_key": api_key}),
+        (f"{api_url}/download", {"url": full_yt_url, "type": media_type, "api_key": api_key}),
+        (f"{api_url}/api/download", {"url": full_yt_url, "type": media_type, "key": api_key}),
+    ]
+
+    headers = {"x-api-key": api_key, "User-Agent": "Mozilla/5.0"}
+
+    for endpoint, params in attempts:
+        try:
+            async with session.get(
+                endpoint,
+                params=params,
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=timeout_sec),
+            ) as resp:
+                if resp.status != 200:
+                    print(f"[{api_name}] Status {resp.status} on {endpoint}")
+                    continue
+
+                content_type = (resp.headers.get("Content-Type") or "").lower()
+
+                # Agar API ne JSON bheja hai (download link ya token ke saath)
+                if "application/json" in content_type or "text/json" in content_type:
+                    data = await resp.json(content_type=None)
+                    dl_url = _extract_download_url_from_json(data, api_url, video_id, media_type)
+                    if not dl_url:
+                        print(f"[{api_name}] JSON mein link nahi mila: {str(data)[:150]}")
+                        continue
+                    async with session.get(
+                        dl_url,
+                        headers=headers,
+                        timeout=aiohttp.ClientTimeout(total=timeout_sec),
+                    ) as media_resp:
+                        if media_resp.status == 200 and await _save_response_to_file(media_resp, file_path):
+                            print(f"[{api_name}] Downloaded via JSON link: {video_id}")
+                            return True
+                    continue
+
+                # Agar HTML error page aa gaya toh skip karo
+                if "text/html" in content_type or "text/plain" in content_type:
+                    print(f"[{api_name}] Invalid content-type: {content_type}")
+                    continue
+
+                # Direct binary audio/video stream
+                if await _save_response_to_file(resp, file_path):
+                    print(f"[{api_name}] Downloaded direct stream: {video_id}")
+                    return True
+
+        except Exception as e:
+            print(f"[{api_name}] Error on {endpoint}: {e}")
+            _safe_remove(file_path)
+
+    return False
+
+
+def _ytdlp_fallback_sync(video_id: str, media_type: str):
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    if media_type == "audio":
+        ydl_opts = {
+            "format": "bestaudio[ext=m4a]/bestaudio/best",
+            "outtmpl": os.path.join(DOWNLOAD_DIR, f"{video_id}.%(ext)s"),
+            "geo_bypass": True,
+            "nocheckcertificate": True,
+            "quiet": True,
+            "no_warnings": True,
+        }
+    else:
+        ydl_opts = {
+            "format": "best[height<=720][ext=mp4]/best[ext=mp4]/best",
+            "outtmpl": os.path.join(DOWNLOAD_DIR, f"{video_id}.%(ext)s"),
+            "geo_bypass": True,
+            "nocheckcertificate": True,
+            "quiet": True,
+            "no_warnings": True,
+        }
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            filename = ydl.prepare_filename(info)
+            if _is_valid_media_file(filename):
+                return filename
+    except Exception as e:
+        print(f"[yt-dlp Fallback Error] {e}")
+    return None
+
+
+async def _download_media(link: str, media_type: str) -> str:
+    video_id = extract_video_id(link)
+    if not video_id or len(video_id) < 3:
+        return None
+
+    os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+    ext = "mp3" if media_type == "audio" else "mp4"
+    file_path = os.path.join(DOWNLOAD_DIR, f"{video_id}.{ext}")
+
+    # Local disk cache check (corrupted file ho toh delete kar dega)
+    if os.path.exists(file_path):
+        if _is_valid_media_file(file_path):
+            return file_path
+        _safe_remove(file_path)
+
+    # 1. Pehle MongoDB + Telegram Channel Cache check karo
+    cached_file = await _download_from_cache(video_id, media_type, file_path)
+    if cached_file:
+        return cached_file
+
+    # 2. Dono APIs ko ek-ek karke try karo (RiteshYT -> ShrutiBots)
+    timeout_sec = 300 if media_type == "audio" else 600
+    async with aiohttp.ClientSession() as session:
+        for api in APIS:
+            if not api["url"]:
+                continue
+            success = await _download_via_single_api(
+                session, api, video_id, media_type, file_path, timeout_sec
+            )
+            if success:
+                asyncio.create_task(_upload_to_cache(video_id, media_type, file_path))
+                return file_path
+
+    # 3. Agar dono APIs fail ho jayein toh yt-dlp fallback try karo
+    print(f"[Fallback] Dono APIs fail hui, trying yt-dlp for {video_id}...")
+    fallback_file = await asyncio.to_thread(_ytdlp_fallback_sync, video_id, media_type)
+    if fallback_file:
+        asyncio.create_task(_upload_to_cache(video_id, media_type, fallback_file))
+        return fallback_file
+
+    return None
 
 
 async def download_song(link: str) -> str:
-    video_id = link.split("v=")[-1].split("&")[0] if "v=" in link else link
-    if not video_id or len(video_id) < 3:
-        return None
-
-    os.makedirs(DOWNLOAD_DIR, exist_ok=True)
-    file_path = os.path.join(DOWNLOAD_DIR, f"{video_id}.mp3")
-    if os.path.exists(file_path) and os.path.getsize(file_path) > 0:
-        return file_path
-
-    # 1. Pehle MongoDB + Telegram Channel Cache check karo (0 API call)
-    cached_file = await _download_from_cache(video_id, "audio", file_path)
-    if cached_file:
-        return cached_file
-
-    # 2. Cache mein nahi mila toh API se download karo aur background mein save kar do
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(
-                f"{API_URL}/download",
-                params={"url": video_id, "type": "audio", "api_key": API_KEY},
-                timeout=aiohttp.ClientTimeout(total=300),
-            ) as resp:
-                if resp.status != 200:
-                    return None
-                with open(file_path, "wb") as f:
-                    async for chunk in resp.content.iter_chunked(131072):
-                        f.write(chunk)
-        if os.path.exists(file_path) and os.path.getsize(file_path) > 0:
-            asyncio.create_task(_upload_to_cache(video_id, "audio", file_path))
-            return file_path
-        return None
-    except Exception:
-        if os.path.exists(file_path):
-            try:
-                os.remove(file_path)
-            except Exception:
-                pass
-        return None
+    return await _download_media(link, "audio")
 
 
 async def download_video(link: str) -> str:
-    video_id = link.split("v=")[-1].split("&")[0] if "v=" in link else link
-    if not video_id or len(video_id) < 3:
-        return None
-
-    os.makedirs(DOWNLOAD_DIR, exist_ok=True)
-    file_path = os.path.join(DOWNLOAD_DIR, f"{video_id}.mp4")
-    if os.path.exists(file_path) and os.path.getsize(file_path) > 0:
-        return file_path
-
-    # 1. Pehle MongoDB + Telegram Channel Cache check karo (0 API call)
-    cached_file = await _download_from_cache(video_id, "video", file_path)
-    if cached_file:
-        return cached_file
-
-    # 2. Cache mein nahi mila toh API se download karo aur background mein save kar do
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(
-                f"{API_URL}/download",
-                params={"url": video_id, "type": "video", "api_key": API_KEY},
-                timeout=aiohttp.ClientTimeout(total=600),
-            ) as resp:
-                if resp.status != 200:
-                    return None
-                with open(file_path, "wb") as f:
-                    async for chunk in resp.content.iter_chunked(131072):
-                        f.write(chunk)
-        if os.path.exists(file_path) and os.path.getsize(file_path) > 0:
-            asyncio.create_task(_upload_to_cache(video_id, "video", file_path))
-            return file_path
-        return None
-    except Exception:
-        if os.path.exists(file_path):
-            try:
-                os.remove(file_path)
-            except Exception:
-                pass
-        return None
+    return await _download_media(link, "video")
 
 
 class YouTubeAPI:
@@ -363,7 +516,8 @@ class YouTubeAPI:
             if downloaded_file:
                 return downloaded_file, True
             return None, False
-        except Exception:
+        except Exception as e:
+            print(f"[YouTube.download Error] {e}")
             return None, False
 
 
