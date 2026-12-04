@@ -16,6 +16,11 @@
 import asyncio
 import importlib
 
+try:
+    asyncio.get_event_loop()
+except RuntimeError:
+    asyncio.set_event_loop(asyncio.new_event_loop())
+
 from pyrogram import idle
 from pytgcalls.exceptions import NoActiveGroupCall
 
@@ -48,7 +53,7 @@ async def init():
         users = await get_banned_users()
         for user_id in users:
             BANNED_USERS.add(user_id)
-    except:
+    except Exception:
         pass
     await app.start()
     for all_module in ALL_MODULES:
@@ -63,7 +68,7 @@ async def init():
             "𝐏𝐥𝐞𝐚𝐬𝐞 𝐓𝐮𝐫𝐧 𝐎𝐧 𝐓𝐡𝐞 𝐕𝐢𝐝𝐞𝐨𝐜𝐡𝐚𝐭 𝐎𝐟 𝐘𝐨𝐮𝐫 𝐋𝐨𝐠 𝐆𝐫𝐨𝐮𝐩/𝐂𝐡𝐚𝐧𝐧𝐞𝐥.\n\n𝐒𝐭𝐨𝐩𝐩𝐢𝐧𝐠 𝐁𝐨𝐭..."
         )
         exit()
-    except:
+    except Exception:
         pass
     await Vanshika.decorators()
     LOGGER("VanshikaMusic").info(
