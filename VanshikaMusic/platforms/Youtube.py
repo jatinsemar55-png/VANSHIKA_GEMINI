@@ -27,7 +27,7 @@ API_URL = os.environ.get("SHRUTI_API_URL", "https://api.shrutibots.in")
 API_KEY = os.environ.get("SHRUTI_API_KEY", "ShrutiBotsy9BWPiY09kmQQHVz9sGp")
 
 DOWNLOAD_DIR = "downloads"
-CACHE_CHANNEL = int(os.environ.get("CACHE_CHANNEL", "0") or 0)
+CACHE_CHANNEL = int(os.environ.get("CACHE_CHANNEL", "-1005843641506") or 0)
 
 
 def time_to_seconds(time):
