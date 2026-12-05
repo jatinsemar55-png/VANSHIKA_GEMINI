@@ -32,7 +32,7 @@ APIS = [
     {
         "name": "ShrutiBots",
         "url": os.environ.get("SHRUTI_API_URL", "https://api.shrutibots.in").rstrip("/"),
-        "key": os.environ.get("SHRUTI_API_KEY", "ShrutiBotsy9BWPiY09kmQQHVz9sGp"),
+        "key": os.environ.get("SHRUTI_API_KEY", "ShrutiBotsOWWGg7DMlKXVeQGZ6JNZ"),
     },
 ]
 
