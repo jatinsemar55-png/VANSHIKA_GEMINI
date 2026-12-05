@@ -129,13 +129,7 @@ def private_panel(_):
                 emoji_id=_pick(_CHANNEL_EMOJIS),
                 url=config.SUPPORT_CHANNEL,
                 style=auto_color(),
-            ),
-            _btn(
-                text=_["S_B_7"],
-                emoji_id=_pick(_SOURCE_EMOJIS),
-                url=_source_url(),
-                style=auto_color(),
-            ),
+            )
         ],
         [
             _btn(
