@@ -45,9 +45,9 @@ HEROKU_APP_NAME = getenv("HEROKU_APP_NAME")
 # Get it from http://dashboard.heroku.com/account
 HEROKU_API_KEY = getenv("HEROKU_API_KEY")
 
-API_URL = getenv("API_URL", "https://api.nexgenbots.xyz")  # youtube song url
-VIDEO_API_URL = getenv("VIDEO_API_URL", "https://api.video.nexgenbots.xyz")
-API_KEY = getenv("API_KEY", None)  # youtube song api key, generate free key or buy paid plan from panel.thequickearn.xyz
+API_URL = getenv("API_URL", 'https://api.nexgenbots.xyz') #youtube song url
+VIDEO_API_URL = getenv("VIDEO_API_URL", 'https://api.video.nexgenbots.xyz')
+API_KEY = getenv("API_KEY", None) # youtube song api key, generate free key or buy paid plan from panel.thequickearn.xyz
 
 
 UPSTREAM_REPO = getenv(
@@ -63,10 +63,11 @@ SUPPORT_CHANNEL = getenv("SUPPORT_CHANNEL", "https://t.me/jennie_official_update
 SUPPORT_GROUP = getenv("SUPPORT_GROUP", "https://t.me/Nyxoragc")
 
 
+
 # Set this to True if you want the assistant to automatically leave chats after an interval
 AUTO_LEAVING_ASSISTANT = bool(getenv("AUTO_LEAVING_ASSISTANT", False))
 
-# make your bots privacy from telegra.ph and put your url here
+# make your bots privacy from telegra.ph and put your url here 
 PRIVACY_LINK = getenv("PRIVACY_LINK", "https://telegra.ph/Privacy-Policy-for-VanshikaMusic")
 
 
@@ -101,27 +102,13 @@ autoclean = []
 confirmer = {}
 
 
-START_IMG_URL = [
-    "https://deposit.pictures/media/images/39/d6/2a/39d62a1ae318429eaa47a0c41c494bf0.jpg",
-    "https://deposit.pictures/media/images/15/3b/d3/153bd3bbfb0243d9814b1935da765ad1.jpg",
-    "https://deposit.pictures/media/images/ce/c3/c6/cec3c64423064bd1a5b12447d0265294.jpg",
-    "https://deposit.pictures/media/images/41/99/52/4199523d9aed4a7486b61c79af3e5db2.jpg",
-    "https://deposit.pictures/media/images/f5/70/41/f570412a884640a58d9d049f08d896e1.jpg",
-    "https://deposit.pictures/media/images/d2/69/3d/d2693d84b63a4895849ff0c6eb797bbb.jpg",
-    "https://deposit.pictures/media/images/0b/f1/49/0bf149701f174dfb91db7baf284861ae.jpg",
-    "https://deposit.pictures/media/images/3f/ce/02/3fce02837035470abc3220b206bccb67.jpg",
-]
+START_IMG_URL = getenv(
+    "START_IMG_URL", "https://deposit.pictures/media/images/39/d6/2a/39d62a1ae318429eaa47a0c41c494bf0.jpg"
+)
 
-PING_IMG_URL = [
-    "https://deposit.pictures/media/images/39/d6/2a/39d62a1ae318429eaa47a0c41c494bf0.jpg",
-    "https://deposit.pictures/media/images/15/3b/d3/153bd3bbfb0243d9814b1935da765ad1.jpg",
-    "https://deposit.pictures/media/images/ce/c3/c6/cec3c64423064bd1a5b12447d0265294.jpg",
-    "https://deposit.pictures/media/images/41/99/52/4199523d9aed4a7486b61c79af3e5db2.jpg",
-    "https://deposit.pictures/media/images/f5/70/41/f570412a884640a58d9d049f08d896e1.jpg",
-    "https://deposit.pictures/media/images/d2/69/3d/d2693d84b63a4895849ff0c6eb797bbb.jpg",
-    "https://deposit.pictures/media/images/0b/f1/49/0bf149701f174dfb91db7baf284861ae.jpg",
-    "https://deposit.pictures/media/images/3f/ce/02/3fce02837035470abc3220b206bccb67.jpg",
-]
+PING_IMG_URL = getenv(
+    "PING_IMG_URL", "https://deposit.pictures/media/images/84/5c/e2/845ce2a18d0340789d9c21bb413ac89b.jpg"
+)
 
 PLAYLIST_IMG_URL = "https://envs.sh/W_z.jpg"
 STATS_IMG_URL = "https://telegra.ph/file/4dd9e2c231eaf7c290404.jpg"
