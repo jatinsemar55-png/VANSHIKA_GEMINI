@@ -103,7 +103,7 @@ confirmer = {}
 
 
 START_IMG_URL = getenv(
-    "START_IMG_URL", "https://deposit.pictures/media/images/9c/62/21/9c62219abdaa49be9313f9c6692afcde.jpg"
+    "START_IMG_URL", "https://deposit.pictures/media/images/1d/9a/4c/1d9a4c2601394f8ab3ea649f21d062aa.jpg"
 )
 
 PING_IMG_URL = getenv(
