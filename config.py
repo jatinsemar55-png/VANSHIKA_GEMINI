@@ -103,11 +103,11 @@ confirmer = {}
 
 
 START_IMG_URL = getenv(
-    "START_IMG_URL", "https://deposit.pictures/media/images/42/4d/1f/424d1f6c7e454b6d964853779dcfaa03.jpg"
+    "START_IMG_URL", "https://deposit.pictures/media/images/14/84/8d/14848d6918a64734a2c4536012103864.jpg"
 )
 
 PING_IMG_URL = getenv(
-    "PING_IMG_URL", "https://deposit.pictures/media/images/42/4d/1f/424d1f6c7e454b6d964853779dcfaa03.jpg"
+    "PING_IMG_URL", "https://deposit.pictures/media/images/14/84/8d/14848d6918a64734a2c4536012103864.jpg"
 )
 
 PLAYLIST_IMG_URL = "https://envs.sh/W_z.jpg"
