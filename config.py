@@ -107,7 +107,7 @@ START_IMG_URL = getenv(
 )
 
 PING_IMG_URL = getenv(
-    "PING_IMG_URL", "https://deposit.pictures/media/images/3f/a4/20/3fa4205920a84863b76c85930586c516.jpg"
+    "PING_IMG_URL", "https://deposit.pictures/media/images/28/99/ab/2899ab681a3440c79300f63b88858417.jpg"
 )
 
 PLAYLIST_IMG_URL = "https://envs.sh/W_z.jpg"
