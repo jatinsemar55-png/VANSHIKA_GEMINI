@@ -7,13 +7,11 @@ import re
 import unicodedata
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from pyrogram import filters
-from pyrogram.enums import ChatType, ParseMode
+from pyrogram.enums import ChatMemberStatus, ChatType, ParseMode
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from VanshikaMusic import app
 from config import BANNED_USERS
-
-BOT_NAME = "Gemini Music"
 
 FONT_CANDIDATES = [
     "assets/font.ttf",
@@ -21,6 +19,31 @@ FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
 ]
+
+# Full multi-color rotation (no fixed 4-color limit)
+GEMINI_THEMES = [
+    {"name": "YELLOW",  "bg": (16, 14, 6, 255),  "glow": (255, 200, 20, 155),  "ring": (255, 215, 50, 255),  "accent": (255, 232, 110, 255)},
+    {"name": "BLUE",    "bg": (8, 13, 30, 255),  "glow": (36, 136, 255, 160),  "ring": (72, 175, 255, 255),  "accent": (135, 212, 255, 255)},
+    {"name": "RED",     "bg": (26, 8, 14, 255),  "glow": (255, 56, 84, 155),   "ring": (255, 78, 108, 255),  "accent": (255, 155, 172, 255)},
+    {"name": "GREEN",   "bg": (8, 24, 16, 255),  "glow": (28, 218, 128, 155),  "ring": (56, 238, 152, 255),  "accent": (145, 255, 202, 255)},
+    {"name": "ORANGE",  "bg": (28, 14, 6, 255),  "glow": (255, 128, 24, 160),  "ring": (255, 148, 46, 255),  "accent": (255, 194, 122, 255)},
+    {"name": "PURPLE",  "bg": (18, 9, 32, 255),  "glow": (156, 72, 255, 160),  "ring": (176, 105, 255, 255), "accent": (216, 175, 255, 255)},
+    {"name": "CYAN",    "bg": (7, 22, 28, 255),  "glow": (18, 216, 242, 155),  "ring": (56, 232, 255, 255),  "accent": (155, 246, 255, 255)},
+    {"name": "PINK",    "bg": (28, 9, 22, 255),  "glow": (255, 76, 178, 155),  "ring": (255, 108, 198, 255), "accent": (255, 182, 228, 255)},
+    {"name": "GOLD",    "bg": (22, 17, 6, 255),  "glow": (235, 176, 42, 155),  "ring": (255, 204, 72, 255),  "accent": (255, 232, 158, 255)},
+    {"name": "TEAL",    "bg": (7, 22, 22, 255),  "glow": (20, 196, 172, 155),  "ring": (48, 226, 202, 255),  "accent": (148, 250, 236, 255)},
+    {"name": "MAGENTA", "bg": (25, 7, 28, 255),  "glow": (226, 44, 212, 155),  "ring": (246, 82, 230, 255),  "accent": (255, 168, 246, 255)},
+    {"name": "LIME",    "bg": (16, 24, 7, 255),  "glow": (158, 235, 34, 150),  "ring": (182, 250, 64, 255),  "accent": (224, 255, 152, 255)},
+]
+
+_THEME_INDEX = 0
+
+
+def _next_theme():
+    global _THEME_INDEX
+    theme = GEMINI_THEMES[_THEME_INDEX % len(GEMINI_THEMES)]
+    _THEME_INDEX += 1
+    return theme
 
 
 def _load_font(size: int):
@@ -33,19 +56,38 @@ def _load_font(size: int):
     return ImageFont.load_default()
 
 
-def _safe_canvas_text(text: str, fallback: str = "Member") -> str:
+def _clean_name(text: str, fallback: str = "User") -> str:
     if not text:
         return fallback
-    # Normalize stylized/fancy Unicode letters into plain ASCII where possible
     normalized = unicodedata.normalize("NFKD", text)
     ascii_text = "".join(ch for ch in normalized if ord(ch) < 128)
-    cleaned = re.sub(r"[^A-Za-z0-9 ._\-]", " ", ascii_text)
+    cleaned = re.sub(r"[^A-Za-z0-9 ._\-xX*+]", " ", ascii_text)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned if cleaned else fallback
 
 
-def _draw_gemini_star(draw: ImageDraw.ImageDraw, cx: int, cy: int, outer_r: int, fill):
-    inner_r = max(4, int(outer_r * 0.24))
+def _fit_text(draw: ImageDraw.ImageDraw, text: str, max_width: int, max_size: int, min_size: int):
+    cleaned = _clean_name(text, "User")
+    step = 4 if (max_size - min_size) >= 32 else 2
+    for size in range(max_size, min_size - 1, -step):
+        font = _load_font(size)
+        bbox = draw.textbbox((0, 0), cleaned, font=font)
+        if (bbox[2] - bbox[0]) <= max_width:
+            return cleaned, font
+
+    font = _load_font(min_size)
+    trimmed = cleaned
+    while len(trimmed) > 1:
+        trimmed = trimmed[:-1].rstrip()
+        candidate = trimmed + "..."
+        bbox = draw.textbbox((0, 0), candidate, font=font)
+        if (bbox[2] - bbox[0]) <= max_width:
+            return candidate, font
+    return "...", font
+
+
+def _draw_star(draw: ImageDraw.ImageDraw, cx: int, cy: int, outer_r: int, fill):
+    inner_r = max(4, int(outer_r * 0.25))
     pts = []
     for i in range(8):
         angle = i * (math.pi / 4.0)
@@ -54,123 +96,7 @@ def _draw_gemini_star(draw: ImageDraw.ImageDraw, cx: int, cy: int, outer_r: int,
     draw.polygon(pts, fill=fill)
 
 
-def _make_thumbnail_bg(width: int = 1280, height: int = 720) -> Image.Image:
-    base = Image.new("RGBA", (width, height), (9, 12, 28, 255))
-    glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    gdraw = ImageDraw.Draw(glow)
-
-    gdraw.ellipse((-180, -140, 680, 560), fill=(46, 92, 255, 130))
-    gdraw.ellipse((560, -160, 1460, 520), fill=(176, 66, 255, 125))
-    gdraw.ellipse((320, 260, 1220, 920), fill=(255, 79, 179, 95))
-
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=95))
-    out = Image.alpha_composite(base, glow)
-
-    draw = ImageDraw.Draw(out)
-    _draw_gemini_star(draw, 1175, 115, 28, (140, 225, 255, 230))
-    _draw_gemini_star(draw, 1150, 605, 22, (255, 130, 215, 220))
-    draw.rounded_rectangle(
-        (24, 24, width - 24, height - 24),
-        radius=34,
-        outline=(155, 140, 255, 140),
-        width=3,
-    )
-    return out
-
-
-async def _fetch_avatar(client, user) -> Image.Image | None:
-    temp_path = None
-    try:
-        file_id = None
-        getter = client.get_chat_photos(user.id, limit=1)
-        if inspect.isasyncgen(getter):
-            async for photo in getter:
-                file_id = getattr(photo, "file_id", None)
-                break
-        else:
-            photos = await getter if inspect.isawaitable(getter) else getter
-            if photos:
-                file_id = getattr(photos[0], "file_id", None)
-
-        if not file_id:
-            chat_obj = await client.get_chat(user.id)
-            if getattr(chat_obj, "photo", None):
-                file_id = getattr(chat_obj.photo, "big_file_id", None) or getattr(
-                    chat_obj.photo, "small_file_id", None
-                )
-
-        if file_id:
-            temp_path = await client.download_media(file_id)
-            if temp_path and os.path.exists(temp_path):
-                return Image.open(temp_path).convert("RGBA")
-    except Exception as e:
-        print(f"[welcome] avatar error: {e}")
-    finally:
-        if temp_path and os.path.exists(temp_path):
-            try:
-                os.remove(temp_path)
-            except Exception:
-                pass
-    return None
-
-
-async def create_welcome_thumbnail(client, user, chat_title: str) -> io.BytesIO:
-    width, height = 1280, 720
-    canvas = _make_thumbnail_bg(width, height)
-
-    av_size = 330
-    avatar = await _fetch_avatar(client, user)
-    if avatar is None:
-        avatar = Image.new("RGBA", (av_size, av_size), (32, 38, 72, 255))
-        _draw_gemini_star(
-            ImageDraw.Draw(avatar), av_size // 2, av_size // 2, 100, (140, 205, 255, 255)
-        )
-    else:
-        avatar = avatar.resize((av_size, av_size), Image.Resampling.LANCZOS)
-
-    mask = Image.new("L", (av_size, av_size), 0)
-    ImageDraw.Draw(mask).ellipse((0, 0, av_size, av_size), fill=255)
-
-    av_x, av_y = 115, (height - av_size) // 2
-    ring_pad = 16
-    ring_layer = Image.new(
-        "RGBA", (av_size + ring_pad * 2, av_size + ring_pad * 2), (0, 0, 0, 0)
-    )
-    ImageDraw.Draw(ring_layer).ellipse(
-        (0, 0, av_size + ring_pad * 2, av_size + ring_pad * 2),
-        outline=(135, 195, 255, 240),
-        width=10,
-    )
-    ring_layer = ring_layer.filter(ImageFilter.GaussianBlur(radius=3))
-    canvas.paste(ring_layer, (av_x - ring_pad, av_y - ring_pad), ring_layer)
-    canvas.paste(avatar, (av_x, av_y), mask)
-
-    draw = ImageDraw.Draw(canvas)
-    tx = 510
-
-    # Username fallback keeps readable text even if display name is 100% symbols
-    name_source = user.first_name or user.username or "Member"
-    short_name = _safe_canvas_text(name_source, user.username or "Member")[:20]
-    short_group = _safe_canvas_text(chat_title or "Group", "Group")[:24]
-
-    f_welcome = _load_font(42)
-    f_name = _load_font(82)
-    f_id = _load_font(36)
-    f_bot = _load_font(34)
-
-    draw.text((tx, 175), f"Welcome to {short_group}", fill=(185, 225, 255, 255), font=f_welcome)
-    draw.text((tx, 245), short_name, fill=(255, 255, 255, 255), font=f_name)
-    draw.text((tx, 375), f"ID : {user.id}", fill=(225, 195, 255, 255), font=f_id)
-    draw.text((tx, 445), BOT_NAME, fill=(130, 215, 255, 255), font=f_bot)
-
-    bio = io.BytesIO()
-    bio.name = "welcome_thumb.png"
-    canvas.convert("RGB").save(bio, format="PNG", optimize=True)
-    bio.seek(0)
-    return bio
-
-
-def _build_add_me_keyboard() -> InlineKeyboardMarkup:
+def _add_me_keyboard() -> InlineKeyboardMarkup:
     bot_username = getattr(app, "username", None) or "GeminiMusicsbot"
     return InlineKeyboardMarkup(
         [
@@ -184,56 +110,175 @@ def _build_add_me_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-@app.on_message(filters.new_chat_members & ~BANNED_USERS)
-async def member_welcome(client, message: Message):
-    if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-        return
+async def _fetch_avatar(client, user_id: int) -> Image.Image | None:
+    temp_path = None
+    try:
+        file_id = None
+        getter = client.get_chat_photos(user_id, limit=1)
+        if inspect.isasyncgen(getter):
+            async for photo in getter:
+                file_id = getattr(photo, "file_id", None)
+                break
+        else:
+            photos = await getter if inspect.isawaitable(getter) else getter
+            if photos:
+                file_id = getattr(photos[0], "file_id", None)
 
-    chat_title = message.chat.title or "this group"
-    safe_chat = html.escape(chat_title)
-    keyboard = _build_add_me_keyboard()
+        if not file_id:
+            chat_obj = await client.get_chat(user_id)
+            if getattr(chat_obj, "photo", None):
+                file_id = getattr(chat_obj.photo, "big_file_id", None) or getattr(
+                    chat_obj.photo, "small_file_id", None
+                )
 
-    for member in message.new_chat_members:
-        if member.id == app.id or member.is_deleted:
-            continue
+        if file_id:
+            temp_path = await client.download_media(file_id)
+            if temp_path and os.path.exists(temp_path):
+                return Image.open(temp_path).convert("RGBA")
+    except Exception:
+        pass
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except Exception:
+                pass
+    return None
 
-        raw_name = (member.first_name or "Member").strip()
-        safe_name = html.escape(raw_name)
-        mention = f'<a href="tg://user?id={member.id}">{safe_name}</a>'
-        username = f"@{member.username}" if member.username else "None"
 
-        caption = (
-            f"<blockquote>"
-            f"✦ <b>ᴡᴇʟᴄᴏᴍᴇ ᴛᴏ {safe_chat}</b> ✦\n\n"
-            f"• <b>ɴᴀᴍᴇ :</b> {mention}\n"
-            f"• <b>ᴜsᴇʀɴᴀᴍᴇ :</b> {html.escape(username)}\n"
-            f"• <b>ᴜsᴇʀ ɪᴅ :</b> <code>{member.id}</code>\n"
-            f"• <b>ʙᴏᴛ :</b> {html.escape(BOT_NAME)}"
-            f"</blockquote>"
+async def _build_welcome_card(client, user, chat_title: str) -> io.BytesIO:
+    w, h = 1280, 720
+    theme = _next_theme()
+
+    base = Image.new("RGBA", (w, h), theme["bg"])
+    glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    g = ImageDraw.Draw(glow)
+
+    g.ellipse((-220, -160, 780, 620), fill=theme["glow"])
+    g.ellipse((680, 180, 1520, 860), fill=(255, 255, 255, 35))
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=105))
+    canvas = Image.alpha_composite(base, glow)
+
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle((28, 28, w - 28, h - 28), radius=36, outline=theme["ring"], width=5)
+
+    size = 300
+    cx, cy = 240, 360
+    avatar = await _fetch_avatar(client, user.id)
+    if avatar is None:
+        avatar = Image.new("RGBA", (size, size), (24, 28, 44, 255))
+        _draw_star(ImageDraw.Draw(avatar), size // 2, size // 2, 78, theme["accent"])
+    else:
+        avatar = avatar.resize((size, size), Image.Resampling.LANCZOS)
+
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, size, size), fill=255)
+
+    ring_pad = 18
+    ring = Image.new("RGBA", (size + ring_pad * 2, size + ring_pad * 2), (0, 0, 0, 0))
+    ImageDraw.Draw(ring).ellipse(
+        (0, 0, size + ring_pad * 2, size + ring_pad * 2), outline=theme["ring"], width=14
+    )
+    ring = ring.filter(ImageFilter.GaussianBlur(radius=3))
+    canvas.paste(ring, (cx - size // 2 - ring_pad, cy - size // 2 - ring_pad), ring)
+    canvas.paste(avatar, (cx - size // 2, cy - size // 2), mask)
+
+    draw = ImageDraw.Draw(canvas)
+    text_x = 460
+    max_text_w = w - text_x - 70
+
+    title_text, title_font = _fit_text(
+        draw, f"Welcome to {chat_title}", max_width=max_text_w, max_size=42, min_size=24
+    )
+    draw.text((text_x, 195), title_text, fill=theme["accent"], font=title_font)
+
+    raw_name = " ".join(
+        part for part in [getattr(user, "first_name", ""), getattr(user, "last_name", "")] if part
+    ) or getattr(user, "username", "") or "User"
+
+    if len(raw_name.strip()) <= 10:
+        start_sz, min_sz = 92, 54
+    elif len(raw_name.strip()) <= 18:
+        start_sz, min_sz = 72, 42
+    else:
+        start_sz, min_sz = 58, 30
+
+    name_text, name_font = _fit_text(
+        draw, raw_name, max_width=max_text_w, max_size=start_sz, min_size=min_sz
+    )
+    draw.text((text_x, 265), name_text, fill=(255, 255, 255, 255), font=name_font)
+
+    id_font = _load_font(34)
+    bot_font = _load_font(30)
+    draw.text((text_x, 405), f"ID : {user.id}", fill=theme["accent"], font=id_font)
+    draw.text((text_x, 460), "Gemini Music", fill=(235, 240, 255, 255), font=bot_font)
+
+    _draw_star(draw, w - 125, 115, 26, theme["ring"])
+    _draw_star(draw, w - 125, h - 115, 22, theme["accent"])
+
+    out = io.BytesIO()
+    out.name = "welcome.png"
+    canvas.convert("RGB").save(out, format="PNG", optimize=True)
+    out.seek(0)
+    return out
+
+
+async def _send_welcome(client, chat_id: int, chat_title: str, user):
+    safe_chat = html.escape(chat_title or "this group")
+    safe_name = html.escape(
+        " ".join(
+            part for part in [getattr(user, "first_name", ""), getattr(user, "last_name", "")] if part
+        )
+        or "User"
+    )
+    username = f"@{user.username}" if getattr(user, "username", None) else "None"
+
+    caption = (
+        f"<blockquote>"
+        f"✦ <b>WELCOME TO {safe_chat}</b> ✦\n\n"
+        f"• <b>NAME :</b> <a href=\"tg://user?id={user.id}\">{safe_name}</a>\n"
+        f"• <b>USERNAME :</b> {html.escape(username)}\n"
+        f"• <b>USER ID :</b> <code>{user.id}</code>\n"
+        f"• <b>BOT :</b> Gemini Music"
+        f"</blockquote>"
+    )
+
+    try:
+        card = await _build_welcome_card(client, user, chat_title or "Group")
+        await client.send_photo(
+            chat_id,
+            photo=card,
+            caption=caption,
+            parse_mode=ParseMode.HTML,
+            reply_markup=_add_me_keyboard(),
+        )
+    except Exception:
+        await client.send_message(
+            chat_id,
+            caption,
+            parse_mode=ParseMode.HTML,
+            reply_markup=_add_me_keyboard(),
         )
 
-        thumb = None
-        try:
-            thumb = await create_welcome_thumbnail(client, member, chat_title)
-        except Exception as e:
-            print(f"[welcome] thumb error: {e}")
 
+@app.on_message(filters.new_chat_members & filters.group & ~BANNED_USERS)
+async def auto_welcome_handler(client, message: Message):
+    if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        return
+    chat_title = message.chat.title or "Group"
+    for member in message.new_chat_members:
+        await _send_welcome(client, message.chat.id, chat_title, member)
+
+
+@app.on_message(filters.command(["welcome", "testwelcome"], prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
+async def test_welcome_cmd(client, message: Message):
+    if message.from_user:
         try:
-            if thumb:
-                await client.send_photo(
-                    chat_id=message.chat.id,
-                    photo=thumb,
-                    caption=caption,
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=keyboard,
-                )
-            else:
-                await client.send_message(
-                    chat_id=message.chat.id,
-                    text=caption,
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=keyboard,
-                    disable_web_page_preview=True,
-                )
-        except Exception as e:
-            print(f"[welcome] send error: {e}")
+            member = await client.get_chat_member(message.chat.id, message.from_user.id)
+            if member.status not in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER):
+                return
+        except Exception:
+            return
+    target = message.reply_to_message.from_user if (message.reply_to_message and message.reply_to_message.from_user) else message.from_user
+    if target:
+        await _send_welcome(client, message.chat.id, message.chat.title or "Group", target)
