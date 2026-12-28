@@ -1,7 +1,6 @@
 import html
 import inspect
 import io
-import math
 import os
 import re
 import unicodedata
@@ -20,7 +19,6 @@ FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
 ]
 
-# Distinct multi-color action themes (no repeating 4-color lock)
 ACTION_THEMES = {
     "BANNED": {
         "bg": (28, 7, 13, 255),
@@ -130,26 +128,53 @@ def _display_name(user) -> str:
     return full or getattr(user, "username", "") or str(user.id)
 
 
+def _format_username(entity) -> str:
+    uname = getattr(entity, "username", None)
+    return f"@{uname}" if uname else "None"
+
+
+def _user_tag(user) -> str:
+    name = html.escape(_display_name(user))
+    return f'<a href="tg://user?id={user.id}">{name}</a>'
+
+
 async def _fetch_avatar(client, user_id: int) -> Image.Image | None:
     temp_path = None
     try:
+        chat_obj = await client.get_chat(user_id)
+        photo = getattr(chat_obj, "photo", None)
         file_id = None
-        getter = client.get_chat_photos(user_id, limit=1)
-        if inspect.isasyncgen(getter):
-            async for photo in getter:
-                file_id = getattr(photo, "file_id", None)
-                break
-        else:
-            photos = await getter if inspect.isawaitable(getter) else getter
-            if photos:
-                file_id = getattr(photos[0], "file_id", None)
+        if photo:
+            file_id = getattr(photo, "big_file_id", None) or getattr(photo, "small_file_id", None)
 
-        if file_id:
-            temp_path = await client.download_media(file_id)
-            if temp_path and os.path.exists(temp_path):
-                return Image.open(temp_path).convert("RGBA")
+        if not file_id:
+            getter = client.get_chat_photos(user_id, limit=1)
+            if inspect.isasyncgen(getter):
+                async for p in getter:
+                    file_id = getattr(p, "file_id", None)
+                    break
+            else:
+                photos = await getter if inspect.isawaitable(getter) else getter
+                if photos:
+                    file_id = getattr(photos[0], "file_id", None)
+
+        if not file_id:
+            return None
+
+        try:
+            bio = await client.download_media(file_id, in_memory=True)
+            if bio:
+                bio.seek(0)
+                return Image.open(bio).convert("RGBA")
+        except Exception:
+            pass
+
+        temp_path = await client.download_media(file_id)
+        if temp_path and os.path.exists(temp_path):
+            with Image.open(temp_path) as im:
+                return im.convert("RGBA")
     except Exception:
-        pass
+        return None
     finally:
         if temp_path and os.path.exists(temp_path):
             try:
@@ -159,13 +184,37 @@ async def _fetch_avatar(client, user_id: int) -> Image.Image | None:
     return None
 
 
-def _paste_avatar(canvas: Image.Image, avatar: Image.Image | None, cx: int, cy: int, size: int, ring_color, fallback_color):
+def _paste_avatar(
+    canvas: Image.Image,
+    avatar: Image.Image | None,
+    cx: int,
+    cy: int,
+    size: int,
+    ring_color,
+    fallback_color,
+    label: str = "?",
+):
     if avatar is None:
         avatar = Image.new("RGBA", (size, size), (24, 28, 44, 255))
         d = ImageDraw.Draw(avatar)
-        d.ellipse((35, 35, size - 35, size - 35), fill=fallback_color)
+        d.ellipse((18, 18, size - 18, size - 18), fill=fallback_color)
+        initials = "".join(part[0].upper() for part in _clean_name(label, "?").split()[:2]) or "?"
+        font = _load_font(88)
+        bb = d.textbbox((0, 0), initials, font=font)
+        d.text(
+            ((size - (bb[2] - bb[0])) // 2, (size - (bb[3] - bb[1])) // 2 - 6),
+            initials,
+            fill=(255, 255, 255, 255),
+            font=font,
+        )
     else:
-        avatar = avatar.resize((size, size), Image.Resampling.LANCZOS)
+        aw, ah = avatar.size
+        side = min(aw, ah)
+        left = (aw - side) // 2
+        top = (ah - side) // 2
+        avatar = avatar.crop((left, top, left + side, top + side)).resize(
+            (size, size), Image.Resampling.LANCZOS
+        )
 
     mask = Image.new("L", (size, size), 0)
     ImageDraw.Draw(mask).ellipse((0, 0, size, size), fill=255)
@@ -193,27 +242,27 @@ async def _build_mod_card(client, action: str, actor, target) -> io.BytesIO:
     draw = ImageDraw.Draw(canvas)
     draw.rounded_rectangle((26, 26, w - 26, h - 26), radius=34, outline=theme["ring"], width=5)
 
-    # Action title centered
     title_font = _load_font(66)
     tb = draw.textbbox((0, 0), action, font=title_font)
     draw.text(((w - (tb[2] - tb[0])) // 2, 62), action, fill=(255, 255, 255, 255), font=title_font)
 
-    # Dual avatars: Actor (left) -> Target (right)
     av_size = 240
     actor_av = await _fetch_avatar(client, actor.id) if actor else None
     target_av = await _fetch_avatar(client, target.id) if target else None
 
-    _paste_avatar(canvas, actor_av, 270, 325, av_size, (255, 255, 255, 230), theme["accent"])
-    _paste_avatar(canvas, target_av, 1010, 325, av_size, theme["ring"], theme["ring"])
+    actor_label = _display_name(actor)
+    target_label = _display_name(target)
+
+    _paste_avatar(canvas, actor_av, 270, 325, av_size, (255, 255, 255, 230), theme["accent"], label=actor_label)
+    _paste_avatar(canvas, target_av, 1010, 325, av_size, theme["ring"], theme["ring"], label=target_label)
 
     draw = ImageDraw.Draw(canvas)
     arrow_font = _load_font(74)
     ab = draw.textbbox((0, 0), "->", font=arrow_font)
     draw.text(((w - (ab[2] - ab[0])) // 2, 280), "->", fill=theme["accent"], font=arrow_font)
 
-    # Auto-fit names under each avatar
-    actor_name, actor_font = _fit_text(draw, _display_name(actor), max_width=460, max_size=42, min_size=22)
-    target_name, target_font = _fit_text(draw, _display_name(target), max_width=460, max_size=42, min_size=22)
+    actor_name, actor_font = _fit_text(draw, actor_label, max_width=460, max_size=42, min_size=22)
+    target_name, target_font = _fit_text(draw, target_label, max_width=460, max_size=42, min_size=22)
 
     nb1 = draw.textbbox((0, 0), actor_name, font=actor_font)
     draw.text((270 - (nb1[2] - nb1[0]) // 2, 472), actor_name, fill=(255, 255, 255, 255), font=actor_font)
@@ -230,6 +279,26 @@ async def _build_mod_card(client, action: str, actor, target) -> io.BytesIO:
     canvas.convert("RGB").save(out, format="PNG", optimize=True)
     out.seek(0)
     return out
+
+
+def _build_caption(chat, action: str, actor, target, extra_line: str = "") -> str:
+    chat_title = html.escape(getattr(chat, "title", None) or "Group")
+    chat_user = html.escape(_format_username(chat) if getattr(chat, "username", None) else "Private GC")
+    actor_tag = _user_tag(actor)
+    actor_user = html.escape(_format_username(actor))
+    target_tag = _user_tag(target)
+    target_user = html.escape(_format_username(target))
+
+    lines = [
+        f"✦ <b>{html.escape(action)}</b> ✦",
+        f"• <b>GC :</b> {chat_title} (<code>{chat_user}</code>)",
+        f"• <b>Admin :</b> {actor_tag} ({actor_user})",
+        f"• <b>User :</b> {target_tag} ({target_user})",
+        f"• <b>ID :</b> <code>{target.id}</code>",
+    ]
+    if extra_line:
+        lines.append(extra_line)
+    return "<blockquote>" + "\n".join(lines) + "</blockquote>"
 
 
 async def _is_admin(client, chat_id: int, user_id: int) -> bool:
@@ -287,14 +356,7 @@ async def ban_cmd(client, message: Message):
     try:
         await client.ban_chat_member(message.chat.id, target.id)
         action = "DBANNED" if is_dban else "BANNED"
-        caption = (
-            f"<blockquote>"
-            f"✦ <b>{action}</b> ✦\n"
-            f"• <b>Admin :</b> {html.escape(_display_name(message.from_user))}\n"
-            f"• <b>User :</b> <a href=\"tg://user?id={target.id}\">{html.escape(_display_name(target))}</a>\n"
-            f"• <b>ID :</b> <code>{target.id}</code>"
-            f"</blockquote>"
-        )
+        caption = _build_caption(message.chat, action, message.from_user, target)
         await _send_mod_card(client, message.chat.id, action, message.from_user, target, caption)
     except Exception as e:
         await message.reply_text(f"Failed: {e}")
@@ -309,14 +371,7 @@ async def unban_cmd(client, message: Message):
         return await message.reply_text("Reply to a user or provide @username / ID.")
     try:
         await client.unban_chat_member(message.chat.id, target.id)
-        caption = (
-            f"<blockquote>"
-            f"✦ <b>UNBANNED</b> ✦\n"
-            f"• <b>Admin :</b> {html.escape(_display_name(message.from_user))}\n"
-            f"• <b>User :</b> <a href=\"tg://user?id={target.id}\">{html.escape(_display_name(target))}</a>\n"
-            f"• <b>ID :</b> <code>{target.id}</code>"
-            f"</blockquote>"
-        )
+        caption = _build_caption(message.chat, "UNBANNED", message.from_user, target)
         await _send_mod_card(client, message.chat.id, "UNBANNED", message.from_user, target, caption)
     except Exception as e:
         await message.reply_text(f"Failed: {e}")
@@ -332,14 +387,7 @@ async def kick_cmd(client, message: Message):
     try:
         await client.ban_chat_member(message.chat.id, target.id)
         await client.unban_chat_member(message.chat.id, target.id)
-        caption = (
-            f"<blockquote>"
-            f"✦ <b>KICKED</b> ✦\n"
-            f"• <b>Admin :</b> {html.escape(_display_name(message.from_user))}\n"
-            f"• <b>User :</b> <a href=\"tg://user?id={target.id}\">{html.escape(_display_name(target))}</a>\n"
-            f"• <b>ID :</b> <code>{target.id}</code>"
-            f"</blockquote>"
-        )
+        caption = _build_caption(message.chat, "KICKED", message.from_user, target)
         await _send_mod_card(client, message.chat.id, "KICKED", message.from_user, target, caption)
     except Exception as e:
         await message.reply_text(f"Failed: {e}")
@@ -353,13 +401,7 @@ async def kickme_cmd(client, message: Message):
     try:
         await client.ban_chat_member(message.chat.id, user.id)
         await client.unban_chat_member(message.chat.id, user.id)
-        caption = (
-            f"<blockquote>"
-            f"✦ <b>KICKME</b> ✦\n"
-            f"• <b>User :</b> <a href=\"tg://user?id={user.id}\">{html.escape(_display_name(user))}</a>\n"
-            f"• <b>ID :</b> <code>{user.id}</code>"
-            f"</blockquote>"
-        )
+        caption = _build_caption(message.chat, "KICKME", user, user)
         await _send_mod_card(client, message.chat.id, "KICKME", user, user, caption)
     except Exception as e:
         await message.reply_text(f"Failed: {e}")
@@ -382,14 +424,8 @@ async def promote_cmd(client, message: Message):
                 await client.set_administrator_title(message.chat.id, target.id, title[:16])
             except Exception:
                 pass
-        caption = (
-            f"<blockquote>"
-            f"✦ <b>PROMOTED</b> ✦\n"
-            f"• <b>Admin :</b> {html.escape(_display_name(message.from_user))}\n"
-            f"• <b>User :</b> <a href=\"tg://user?id={target.id}\">{html.escape(_display_name(target))}</a>\n"
-            f"• <b>Title :</b> {html.escape(title[:16])}"
-            f"</blockquote>"
-        )
+        extra = f"• <b>Title :</b> {html.escape(title[:16])}"
+        caption = _build_caption(message.chat, "PROMOTED", message.from_user, target, extra_line=extra)
         await _send_mod_card(client, message.chat.id, "PROMOTED", message.from_user, target, caption)
     except Exception as e:
         await message.reply_text(f"Failed: {e}")
@@ -404,14 +440,7 @@ async def demote_cmd(client, message: Message):
         return await message.reply_text("Reply to a user or provide @username / ID.")
     try:
         await client.promote_chat_member(message.chat.id, target.id, privileges=ChatPermissions())
-        caption = (
-            f"<blockquote>"
-            f"✦ <b>DEMOTED</b> ✦\n"
-            f"• <b>Admin :</b> {html.escape(_display_name(message.from_user))}\n"
-            f"• <b>User :</b> <a href=\"tg://user?id={target.id}\">{html.escape(_display_name(target))}</a>\n"
-            f"• <b>ID :</b> <code>{target.id}</code>"
-            f"</blockquote>"
-        )
+        caption = _build_caption(message.chat, "DEMOTED", message.from_user, target)
         await _send_mod_card(client, message.chat.id, "DEMOTED", message.from_user, target, caption)
     except Exception as e:
         await message.reply_text(f"Failed: {e}")
