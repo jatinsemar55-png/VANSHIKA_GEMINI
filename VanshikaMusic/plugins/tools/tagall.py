@@ -83,13 +83,14 @@ async def tag_all_members(client, message: Message):
             mentions.append(format_mention(user))
             total_tagged += 1
 
-            # 5 clean clickable names per message
+            # 5 clean clickable names per message inside a blockquote
             if len(mentions) == 5:
                 body = "\n".join(f"• {m}" for m in mentions)
+                msg_text = f"<blockquote>{header}{body}</blockquote>"
                 try:
                     await client.send_message(
                         chat_id,
-                        f"{header}{body}",
+                        msg_text,
                         parse_mode=ParseMode.HTML,
                         disable_web_page_preview=True,
                     )
@@ -102,10 +103,11 @@ async def tag_all_members(client, message: Message):
 
         if mentions and chat_id in ACTIVE_TAG_CHATS:
             body = "\n".join(f"• {m}" for m in mentions)
+            msg_text = f"<blockquote>{header}{body}</blockquote>"
             try:
                 await client.send_message(
                     chat_id,
-                    f"{header}{body}",
+                    msg_text,
                     parse_mode=ParseMode.HTML,
                     disable_web_page_preview=True,
                 )
@@ -115,7 +117,7 @@ async def tag_all_members(client, message: Message):
         if chat_id in ACTIVE_TAG_CHATS:
             await client.send_message(
                 chat_id,
-                f"✦ <b>ᴅᴏɴᴇ</b> • ᴛᴏᴛᴀʟ: <b>{total_tagged}</b>",
+                f"<blockquote>✦ <b>ᴅᴏɴᴇ</b> • ᴛᴏᴛᴀʟ: <b>{total_tagged}</b></blockquote>",
                 parse_mode=ParseMode.HTML,
             )
     finally:
@@ -137,4 +139,7 @@ async def stop_tag_all(client, message: Message):
         return await message.reply_text("No tagging is active in this group.")
 
     ACTIVE_TAG_CHATS.discard(chat_id)
-    await message.reply_text("✦ <b>ᴛᴀɢɢɪɴɢ sᴛᴏᴘᴘᴇᴅ</b>", parse_mode=ParseMode.HTML)
+    await message.reply_text(
+        "<blockquote>✦ <b>ᴛᴀɢɢɪɴɢ sᴛᴏᴘᴘᴇᴅ</b></blockquote>",
+        parse_mode=ParseMode.HTML,
+    )
