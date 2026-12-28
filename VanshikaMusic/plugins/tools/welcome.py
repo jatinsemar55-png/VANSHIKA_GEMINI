@@ -4,6 +4,7 @@ import io
 import math
 import os
 import re
+import unicodedata
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from pyrogram import filters
 from pyrogram.enums import ChatType, ParseMode
@@ -33,9 +34,13 @@ def _load_font(size: int):
 
 
 def _safe_canvas_text(text: str, fallback: str = "Member") -> str:
-    # Remove non-ASCII decorative symbols/emojis so PIL does not render tofu boxes
-    cleaned = re.sub(r"[^\x20-\x7E]", "", text or "").strip()
-    cleaned = re.sub(r"\s+", " ", cleaned)
+    if not text:
+        return fallback
+    # Normalize stylized/fancy Unicode letters into plain ASCII where possible
+    normalized = unicodedata.normalize("NFKD", text)
+    ascii_text = "".join(ch for ch in normalized if ord(ch) < 128)
+    cleaned = re.sub(r"[^A-Za-z0-9 ._\-]", " ", ascii_text)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned if cleaned else fallback
 
 
@@ -142,7 +147,10 @@ async def create_welcome_thumbnail(client, user, chat_title: str) -> io.BytesIO:
 
     draw = ImageDraw.Draw(canvas)
     tx = 510
-    short_name = _safe_canvas_text(user.first_name or user.username or "Member", "Member")[:20]
+
+    # Username fallback keeps readable text even if display name is 100% symbols
+    name_source = user.first_name or user.username or "Member"
+    short_name = _safe_canvas_text(name_source, user.username or "Member")[:20]
     short_group = _safe_canvas_text(chat_title or "Group", "Group")[:24]
 
     f_welcome = _load_font(42)
