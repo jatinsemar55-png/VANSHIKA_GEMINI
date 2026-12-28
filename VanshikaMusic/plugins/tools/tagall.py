@@ -51,13 +51,15 @@ def _record_user(chat_id: int, user):
     bucket[user.id] = (_user_display_name(user), bool(getattr(user, "is_bot", False)))
 
 
-@app.on_message(filters.group & ~BANNED_USERS, group=45)
+@app.on_message(filters.group & ~BANNED_USERS, group=-1)
 async def _track_group_members(client, message: Message):
     if message.chat:
         _record_user(message.chat.id, message.from_user)
         if message.new_chat_members:
             for m in message.new_chat_members:
                 _record_user(message.chat.id, m)
+        if message.reply_to_message and message.reply_to_message.from_user:
+            _record_user(message.chat.id, message.reply_to_message.from_user)
 
 
 async def _is_admin(client, chat_id: int, user_id: int) -> bool:
@@ -110,11 +112,11 @@ async def _collect_members(client, chat_id: int, admins_only: bool = False):
         filters_to_try.append(getattr(ChatMembersFilter, "ADMINISTRATORS", "administrators"))
     else:
         if ChatMembersFilter is not None:
-            for attr in ("SEARCH", "RECENT", "ADMINISTRATORS"):
+            for attr in ("SEARCH", "RECENT", "ADMINISTRATORS", "BOTS"):
                 val = getattr(ChatMembersFilter, attr, None)
                 if val is not None:
                     filters_to_try.append(val)
-        filters_to_try.extend(["all", None])
+        filters_to_try.extend(["administrators", "all", None])
 
     for filt in filters_to_try:
         got_any = False
@@ -127,12 +129,21 @@ async def _collect_members(client, chat_id: int, admins_only: bool = False):
         if admins_only and got_any:
             break
 
-    # Fallback: cached group users if Telegram/fork restricts get_chat_members
+    # Fallback 1: cached active group members
     if not admins_only:
         for uid, (name, is_bot) in SEEN_MEMBERS.get(chat_id, {}).items():
             if uid not in seen:
                 seen.add(uid)
                 members.append((uid, name, is_bot))
+
+    # Fallback 2: bot itself so list is never empty
+    try:
+        me = await client.get_me()
+        if me and me.id not in seen:
+            seen.add(me.id)
+            members.append((me.id, _user_display_name(me), True))
+    except Exception:
+        pass
 
     return members
 
@@ -170,12 +181,9 @@ async def tag_all_handler(client, message: Message):
 
     members = await _collect_members(client, chat_id, admins_only=admins_only)
 
-    # Always include caller
-    if all(uid != message.from_user.id for uid, _, _ in members):
-        members.insert(0, (message.from_user.id, caller_name, False))
-
-    if not members:
-        return await message.reply_text("Members fetch nahi ho paaye.")
+    # Always include caller at the top
+    members = [m for m in members if m[0] != message.from_user.id]
+    members.insert(0, (message.from_user.id, caller_name, False))
 
     ACTIVE_TAGS[chat_id] = True
     chunk_size = 5
