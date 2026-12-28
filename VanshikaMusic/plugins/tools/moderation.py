@@ -131,14 +131,16 @@ def _normalize_card_text(text: str) -> str:
         cat = unicodedata.category(ch)
         if cat.startswith(("L", "N")) and ord(ch) < 0x1F000:
             safe_chars.append(ch)
-        elif ch in " -_.:/()[]":
+        elif ch in " -_.:/()[]&+":
             safe_chars.append(ch)
     return re.sub(r"\s+", " ", "".join(safe_chars)).strip()
 
 
-def _short_label(entity, fallback: str = "User", limit: int = 22) -> str:
+def _short_label(entity, fallback: str = "User", limit: int = 24) -> str:
     raw = _entity_name(entity, fallback)
     cleaned = _normalize_card_text(raw)
+    if len(cleaned) < 2 and getattr(entity, "username", None):
+        cleaned = str(entity.username)
     if not cleaned:
         uid = getattr(entity, "id", None)
         cleaned = f"{fallback} {uid}" if uid is not None else fallback
@@ -161,7 +163,7 @@ def _avatar_bg_color(entity) -> tuple[int, int, int, int]:
 
 
 def _first_letter(entity, label: str = "U") -> str:
-    raw = _normalize_card_text(_entity_name(entity, label))
+    raw = _short_label(entity, label, limit=10)
     for ch in raw:
         if ch.isalnum():
             return ch.upper()
@@ -288,11 +290,11 @@ async def _build_card(client, title: str, chat, left_entity, right_entity=None) 
     draw.text(((w - (gb[2] - gb[0])) // 2, 132), gc_lbl, fill=theme["accent"], font=gf)
 
     left_av = await _get_dp(client, left_entity.id) if left_entity else None
-    left_lbl = _short_label(left_entity, "Admin", 20)
+    left_lbl = _short_label(left_entity, "Admin", 24)
 
     if right_entity is not None:
         right_av = await _get_dp(client, right_entity.id)
-        right_lbl = _short_label(right_entity, "User", 20)
+        right_lbl = _short_label(right_entity, "User", 24)
         _paste_dp(canvas, left_av, 270, 355, 210, (255, 255, 255, 230), left_entity, left_lbl)
         _paste_dp(canvas, right_av, 1010, 355, 210, theme["ring"], right_entity, right_lbl)
 
@@ -301,7 +303,7 @@ async def _build_card(client, title: str, chat, left_entity, right_entity=None) 
         ab = draw.textbbox((0, 0), "->", font=af)
         draw.text(((w - (ab[2] - ab[0])) // 2, 315), "->", fill=theme["accent"], font=af)
 
-        nf = _load_font(38)
+        nf = _load_font(36)
         lb = draw.textbbox((0, 0), left_lbl, font=nf)
         rb = draw.textbbox((0, 0), right_lbl, font=nf)
         draw.text((270 - (lb[2] - lb[0]) // 2, 488), left_lbl, fill=(255, 255, 255, 255), font=nf)
@@ -365,16 +367,40 @@ def _warn_kb(chat_id: int, user_id: int, count: int):
     return None
 
 
-async def _delete_cb_message(client, cq: CallbackQuery, chat_id: int):
-    try:
-        await cq.message.delete()
+async def _force_delete_cb_message(client, cq: CallbackQuery, chat_id: int):
+    msg = cq.message
+    if not msg:
         return
-    except Exception:
-        pass
+    target_chat_id = msg.chat.id if getattr(msg, "chat", None) else chat_id
+    msg_id = getattr(msg, "id", None)
+    if msg_id is not None:
+        try:
+            await client.delete_messages(target_chat_id, [msg_id])
+            return
+        except Exception:
+            pass
     try:
-        await client.delete_messages(chat_id, cq.message.id)
+        await msg.delete()
     except Exception:
         pass
+
+
+async def _resolve_cb_chat(client, cq: CallbackQuery, chat_id: int):
+    if cq.message and getattr(cq.message, "chat", None):
+        return cq.message.chat
+    try:
+        return await client.get_chat(chat_id)
+    except Exception:
+        return None
+
+
+async def _resolve_cb_target(client, cq: CallbackQuery, user_id: int):
+    try:
+        return await client.get_users(user_id)
+    except Exception:
+        if cq.message and getattr(cq.message, "reply_to_message", None):
+            return cq.message.reply_to_message.from_user
+        return None
 
 
 async def _send_ban_card(client, chat, admin, target):
@@ -525,16 +551,19 @@ async def mod_unban_cb(client, cq: CallbackQuery):
     _remember_admin(chat_id, user_id, cq.from_user)
     _mark_recent(chat_id, user_id, "unban")
     await client.unban_chat_member(chat_id, user_id)
-    target = await client.get_users(user_id)
+    target = await _resolve_cb_target(client, cq, user_id)
+    chat_obj = await _resolve_cb_chat(client, cq, chat_id)
     await cq.answer("Unbanned!", show_alert=False)
-    await _delete_cb_message(client, cq, chat_id)
+    await _force_delete_cb_message(client, cq, chat_id)
     WARNS[(chat_id, user_id)] = 0
-    card = await _build_card(client, "USER UNBANNED", cq.message.chat, cq.from_user, target)
+    if chat_obj is None:
+        return
+    card = await _build_card(client, "USER UNBANNED", chat_obj, cq.from_user, target)
     kb = await _add_me_kb(client)
     await client.send_photo(
         chat_id,
         card,
-        caption=_caption("USER UNBANNED", cq.message.chat, cq.from_user, target, admin_label="Admin"),
+        caption=_caption("USER UNBANNED", chat_obj, cq.from_user, target, admin_label="Admin"),
         parse_mode=ParseMode.HTML,
         reply_markup=kb,
     )
@@ -602,13 +631,13 @@ async def mod_unmute_cb(client, cq: CallbackQuery):
         return await cq.answer("Sirf admin unmute kar sakta hai.", show_alert=True)
     perms = ChatPermissions(can_send_messages=True, can_send_media_messages=True, can_send_other_messages=True)
     await client.restrict_chat_member(chat_id, user_id, perms)
-    try:
-        target = await client.get_users(user_id)
-    except Exception:
-        target = cq.message.reply_to_message.from_user if cq.message and cq.message.reply_to_message else None
     await cq.answer("Unmuted!", show_alert=False)
-    await _delete_cb_message(client, cq, chat_id)
-    await _send_unmute_card(client, cq.message.chat, cq.from_user, target)
+    await _force_delete_cb_message(client, cq, chat_id)
+    target = await _resolve_cb_target(client, cq, user_id)
+    chat_obj = await _resolve_cb_chat(client, cq, chat_id)
+    if chat_obj is None:
+        return
+    await _send_unmute_card(client, chat_obj, cq.from_user, target)
 
 
 @app.on_message(filters.command("approve", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
@@ -660,13 +689,13 @@ async def mod_unapprove_cb(client, cq: CallbackQuery):
         await client.restrict_chat_member(chat_id, user_id, perms)
     except Exception:
         pass
-    try:
-        target = await client.get_users(user_id)
-    except Exception:
-        target = cq.message.reply_to_message.from_user if cq.message and cq.message.reply_to_message else None
     await cq.answer("Unapproved!", show_alert=False)
-    await _delete_cb_message(client, cq, chat_id)
-    await _send_unapprove_card(client, cq.message.chat, cq.from_user, target)
+    await _force_delete_cb_message(client, cq, chat_id)
+    target = await _resolve_cb_target(client, cq, user_id)
+    chat_obj = await _resolve_cb_chat(client, cq, chat_id)
+    if chat_obj is None:
+        return
+    await _send_unapprove_card(client, chat_obj, cq.from_user, target)
 
 
 @app.on_message(filters.command(["warn", "resetwarns"], prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
@@ -710,13 +739,13 @@ async def mod_remwarn_cb(client, cq: CallbackQuery):
     key = (chat_id, user_id)
     new_count = max(0, WARNS.get(key, 0) - 1)
     WARNS[key] = new_count
-    try:
-        target = await client.get_users(user_id)
-    except Exception:
-        target = cq.message.reply_to_message.from_user if cq.message and cq.message.reply_to_message else None
     await cq.answer(f"Warn removed! Ab {new_count}/3", show_alert=False)
-    await _delete_cb_message(client, cq, chat_id)
-    await _send_unwarn_card(client, cq.message.chat, cq.from_user, target, new_count)
+    await _force_delete_cb_message(client, cq, chat_id)
+    target = await _resolve_cb_target(client, cq, user_id)
+    chat_obj = await _resolve_cb_chat(client, cq, chat_id)
+    if chat_obj is None:
+        return
+    await _send_unwarn_card(client, chat_obj, cq.from_user, target, new_count)
 
 
 @app.on_message(filters.command("antiforward", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
