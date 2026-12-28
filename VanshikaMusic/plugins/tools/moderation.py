@@ -4,12 +4,14 @@ import io
 import itertools
 import os
 import re
+import time
 import unicodedata
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from pyrogram import filters
-from pyrogram.enums import ChatMemberStatus, ParseMode
+from pyrogram.enums import ChatMemberStatus, ChatType, ParseMode
 from pyrogram.types import (
     CallbackQuery,
+    ChatMemberUpdated,
     ChatPermissions,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -21,6 +23,7 @@ from config import BANNED_USERS
 
 WARNS: dict[tuple[int, int], int] = {}
 ANTI_FORWARD: dict[int, bool] = {}
+_RECENT_MOD_EVENTS: dict[tuple[int, int, str], float] = {}
 
 FONT_CANDIDATES = [
     "assets/font.ttf",
@@ -59,6 +62,20 @@ AVATAR_BG_COLORS = [
 ]
 
 
+def _seen_recently(chat_id: int, user_id: int, kind: str, ttl: float = 6.0) -> bool:
+    now = time.monotonic()
+    key = (chat_id, user_id, kind)
+    last = _RECENT_MOD_EVENTS.get(key, 0.0)
+    if now - last < ttl:
+        return True
+    _RECENT_MOD_EVENTS[key] = now
+    return False
+
+
+def _mark_recent(chat_id: int, user_id: int, kind: str):
+    _RECENT_MOD_EVENTS[(chat_id, user_id, kind)] = time.monotonic()
+
+
 def _load_font(size: int):
     for p in FONT_CANDIDATES:
         if os.path.exists(p):
@@ -94,8 +111,7 @@ def _normalize_card_text(text: str) -> str:
             safe_chars.append(ch)
         elif ch in " -_.:/()[]":
             safe_chars.append(ch)
-    cleaned = re.sub(r"\s+", " ", "".join(safe_chars)).strip()
-    return cleaned
+    return re.sub(r"\s+", " ", "".join(safe_chars)).strip()
 
 
 def _short_label(entity, fallback: str = "User", limit: int = 22) -> str:
@@ -323,6 +339,35 @@ async def _add_me_kb(client):
     )
 
 
+async def _send_ban_card(client, chat, admin, target):
+    _mark_recent(chat.id, target.id, "ban")
+    card = await _build_card(client, "BANNED", chat, admin, target)
+    kb = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("Unban", callback_data=f"mod_unban:{chat.id}:{target.id}")]]
+    )
+    await client.send_photo(
+        chat.id,
+        card,
+        caption=_caption("BANNED", chat, admin, target),
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+    )
+
+
+async def _send_unban_card(client, chat, admin, target):
+    _mark_recent(chat.id, target.id, "unban")
+    WARNS[(chat.id, target.id)] = 0
+    card = await _build_card(client, "USER UNBANNED", chat, admin, target)
+    kb = await _add_me_kb(client)
+    await client.send_photo(
+        chat.id,
+        card,
+        caption=_caption("USER UNBANNED", chat, admin, target, admin_label="Admin"),
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+    )
+
+
 @app.on_message(filters.command("ban", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
 async def ban_cmd(client, message: Message):
     if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
@@ -331,17 +376,7 @@ async def ban_cmd(client, message: Message):
     if not target:
         return await message.reply_text("Reply to a user or give @username / ID.")
     await client.ban_chat_member(message.chat.id, target.id)
-    card = await _build_card(client, "BANNED", message.chat, message.from_user, target)
-    kb = InlineKeyboardMarkup(
-        [[InlineKeyboardButton("Unban", callback_data=f"mod_unban:{message.chat.id}:{target.id}")]]
-    )
-    await client.send_photo(
-        message.chat.id,
-        card,
-        caption=_caption("BANNED", message.chat, message.from_user, target),
-        parse_mode=ParseMode.HTML,
-        reply_markup=kb,
-    )
+    await _send_ban_card(client, message.chat, message.from_user, target)
 
 
 @app.on_message(filters.command("unban", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
@@ -352,16 +387,7 @@ async def unban_cmd(client, message: Message):
     if not target:
         return await message.reply_text("Reply to a user or give @username / ID.")
     await client.unban_chat_member(message.chat.id, target.id)
-    WARNS[(message.chat.id, target.id)] = 0
-    card = await _build_card(client, "ADMIN UNBAN", message.chat, message.from_user, target)
-    kb = await _add_me_kb(client)
-    await client.send_photo(
-        message.chat.id,
-        card,
-        caption=_caption("ADMIN UNBAN", message.chat, message.from_user, target, admin_label="Admin"),
-        parse_mode=ParseMode.HTML,
-        reply_markup=kb,
-    )
+    await _send_unban_card(client, message.chat, message.from_user, target)
 
 
 @app.on_callback_query(filters.regex(r"^mod_unban:(-?\d+):(\d+)$"))
@@ -370,17 +396,41 @@ async def mod_unban_cb(client, cq: CallbackQuery):
     if not cq.from_user or not await _is_admin(client, chat_id, cq.from_user.id):
         return await cq.answer("Sirf admin unban kar sakta hai.", show_alert=True)
     await client.unban_chat_member(chat_id, user_id)
-    WARNS[(chat_id, user_id)] = 0
     target = await client.get_users(user_id)
     await cq.answer("Unbanned!", show_alert=False)
     try:
-        await cq.message.edit_reply_markup(reply_markup=None)
+        await cq.message.delete()
     except Exception:
         pass
-    card = await _build_card(client, "ADMIN UNBAN", cq.message.chat, cq.from_user, target)
-    cap = _caption("ADMIN UNBAN", cq.message.chat, cq.from_user, target, admin_label="Admin")
-    kb = await _add_me_kb(client)
-    await client.send_photo(chat_id, card, caption=cap, parse_mode=ParseMode.HTML, reply_markup=kb)
+    await _send_unban_card(client, cq.message.chat, cq.from_user, target)
+
+
+@app.on_chat_member_updated(filters.group & ~BANNED_USERS)
+async def manual_ban_unban_watcher(client, update: ChatMemberUpdated):
+    chat = update.chat
+    old_m, new_m = update.old_chat_member, update.new_chat_member
+    if not chat or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP) or not new_m or not new_m.user:
+        return
+
+    target = new_m.user
+    admin = update.from_user
+    old_s = getattr(old_m, "status", None)
+    new_s = getattr(new_m, "status", None)
+    if old_s == new_s:
+        return
+
+    if new_s == ChatMemberStatus.BANNED:
+        if _seen_recently(chat.id, target.id, "ban"):
+            return
+        await _send_ban_card(client, chat, admin, target)
+    elif old_s == ChatMemberStatus.BANNED and new_s in (
+        ChatMemberStatus.LEFT,
+        ChatMemberStatus.MEMBER,
+        ChatMemberStatus.RESTRICTED,
+    ):
+        if _seen_recently(chat.id, target.id, "unban"):
+            return
+        await _send_unban_card(client, chat, admin, target)
 
 
 @app.on_message(filters.command("mute", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
@@ -432,12 +482,11 @@ async def mod_unmute_cb(client, cq: CallbackQuery):
     target = await client.get_users(user_id)
     await cq.answer("Unmuted!", show_alert=False)
     try:
-        await cq.message.edit_reply_markup(reply_markup=None)
+        await cq.message.delete()
     except Exception:
         pass
     card = await _build_card(client, "UNMUTED", cq.message.chat, cq.from_user, target)
-    cap = _caption("UNMUTED", cq.message.chat, cq.from_user, target)
-    await client.send_photo(chat_id, card, caption=cap, parse_mode=ParseMode.HTML)
+    await client.send_photo(chat_id, card, caption=_caption("UNMUTED", cq.message.chat, cq.from_user, target), parse_mode=ParseMode.HTML)
 
 
 @app.on_message(filters.command(["warn", "resetwarns"], prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
@@ -490,13 +539,18 @@ async def mod_remwarn_cb(client, cq: CallbackQuery):
     title = f"WARN REMOVED ({new_count}/3)"
     await cq.answer(f"Warn removed! Ab {new_count}/3", show_alert=False)
     try:
-        await cq.message.edit_reply_markup(reply_markup=None)
+        await cq.message.delete()
     except Exception:
         pass
     card = await _build_card(client, title, cq.message.chat, cq.from_user, target)
     kb = _warn_kb(chat_id, user_id, new_count)
-    cap = _caption(title, cq.message.chat, cq.from_user, target, f"• <b>Count :</b> <code>{new_count}/3</code>")
-    await client.send_photo(chat_id, card, caption=cap, parse_mode=ParseMode.HTML, reply_markup=kb)
+    await client.send_photo(
+        chat_id,
+        card,
+        caption=_caption(title, cq.message.chat, cq.from_user, target, f"• <b>Count :</b> <code>{new_count}/3</code>"),
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+    )
 
 
 @app.on_message(filters.command("antiforward", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
