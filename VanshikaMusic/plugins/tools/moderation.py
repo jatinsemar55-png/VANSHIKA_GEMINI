@@ -22,8 +22,10 @@ from VanshikaMusic import app
 from config import BANNED_USERS
 
 WARNS: dict[tuple[int, int], int] = {}
+APPROVED: dict[int, set[int]] = {}
 ANTI_FORWARD: dict[int, bool] = {}
 _RECENT_MOD_EVENTS: dict[tuple[int, int, str], float] = {}
+_BOT_USERNAME_CACHE: str | None = None
 
 FONT_CANDIDATES = [
     "assets/font.ttf",
@@ -74,6 +76,10 @@ def _seen_recently(chat_id: int, user_id: int, kind: str, ttl: float = 6.0) -> b
 
 def _mark_recent(chat_id: int, user_id: int, kind: str):
     _RECENT_MOD_EVENTS[(chat_id, user_id, kind)] = time.monotonic()
+
+
+def _is_approved(chat_id: int, user_id: int) -> bool:
+    return user_id in APPROVED.get(chat_id, set())
 
 
 def _load_font(size: int):
@@ -317,6 +323,18 @@ def _caption(title: str, chat, admin, target=None, extra: str = "", admin_label:
     return "<blockquote>" + "\n".join(lines) + "</blockquote>"
 
 
+async def _add_me_kb(client):
+    global _BOT_USERNAME_CACHE
+    if not _BOT_USERNAME_CACHE:
+        me = getattr(client, "me", None) or await client.get_me()
+        _BOT_USERNAME_CACHE = getattr(me, "username", None)
+    if not _BOT_USERNAME_CACHE:
+        return None
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("Add Me", url=f"https://t.me/{_BOT_USERNAME_CACHE}?startgroup=true")]]
+    )
+
+
 def _warn_kb(chat_id: int, user_id: int, count: int):
     if count >= 3:
         return InlineKeyboardMarkup(
@@ -327,16 +345,6 @@ def _warn_kb(chat_id: int, user_id: int, count: int):
             [[InlineKeyboardButton("Remove Warn", callback_data=f"mod_remwarn:{chat_id}:{user_id}")]]
         )
     return None
-
-
-async def _add_me_kb(client):
-    me = getattr(client, "me", None) or await client.get_me()
-    username = getattr(me, "username", None)
-    if not username:
-        return None
-    return InlineKeyboardMarkup(
-        [[InlineKeyboardButton("Add Me", url=f"https://t.me/{username}?startgroup=true")]]
-    )
 
 
 async def _send_ban_card(client, chat, admin, target):
@@ -368,13 +376,65 @@ async def _send_unban_card(client, chat, admin, target):
     )
 
 
+async def _send_mute_card(client, chat, admin, target):
+    card = await _build_card(client, "MUTED", chat, admin, target)
+    kb = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("Unmute", callback_data=f"mod_unmute:{chat.id}:{target.id}")]]
+    )
+    await client.send_photo(
+        chat.id,
+        card,
+        caption=_caption("MUTED", chat, admin, target),
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+    )
+
+
+async def _send_unmute_card(client, chat, admin, target):
+    card = await _build_card(client, "USER UNMUTED", chat, admin, target)
+    kb = await _add_me_kb(client)
+    await client.send_photo(
+        chat.id,
+        card,
+        caption=_caption("USER UNMUTED", chat, admin, target),
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+    )
+
+
+async def _send_approve_card(client, chat, admin, target):
+    card = await _build_card(client, "APPROVED", chat, admin, target)
+    kb = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("Unapprove", callback_data=f"mod_unapprove:{chat.id}:{target.id}")]]
+    )
+    await client.send_photo(
+        chat.id,
+        card,
+        caption=_caption("APPROVED", chat, admin, target, "• <b>Access :</b> Stickers / Media / Links"),
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+    )
+
+
+async def _send_unapprove_card(client, chat, admin, target):
+    card = await _build_card(client, "USER UNAPPROVED", chat, admin, target)
+    kb = await _add_me_kb(client)
+    await client.send_photo(
+        chat.id,
+        card,
+        caption=_caption("USER UNAPPROVED", chat, admin, target),
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+    )
+
+
 @app.on_message(filters.command("ban", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
 async def ban_cmd(client, message: Message):
     if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
         return
     target = await _resolve_target(client, message)
     if not target:
-        return await message.reply_text("Reply to a user or give @username / ID.")
+        return await message.reply_text("Reply to a user or give ID.")
     await client.ban_chat_member(message.chat.id, target.id)
     await _send_ban_card(client, message.chat, message.from_user, target)
 
@@ -385,7 +445,7 @@ async def unban_cmd(client, message: Message):
         return
     target = await _resolve_target(client, message)
     if not target:
-        return await message.reply_text("Reply to a user or give @username / ID.")
+        return await message.reply_text("Reply to a user or give ID.")
     await client.unban_chat_member(message.chat.id, target.id)
     await _send_unban_card(client, message.chat, message.from_user, target)
 
@@ -439,19 +499,9 @@ async def mute_cmd(client, message: Message):
         return
     target = await _resolve_target(client, message)
     if not target:
-        return await message.reply_text("Reply to a user or give @username / ID.")
+        return await message.reply_text("Reply to a user or give ID.")
     await client.restrict_chat_member(message.chat.id, target.id, ChatPermissions())
-    card = await _build_card(client, "MUTED", message.chat, message.from_user, target)
-    kb = InlineKeyboardMarkup(
-        [[InlineKeyboardButton("Unmute", callback_data=f"mod_unmute:{message.chat.id}:{target.id}")]]
-    )
-    await client.send_photo(
-        message.chat.id,
-        card,
-        caption=_caption("MUTED", message.chat, message.from_user, target),
-        parse_mode=ParseMode.HTML,
-        reply_markup=kb,
-    )
+    await _send_mute_card(client, message.chat, message.from_user, target)
 
 
 @app.on_message(filters.command("unmute", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
@@ -460,16 +510,10 @@ async def unmute_cmd(client, message: Message):
         return
     target = await _resolve_target(client, message)
     if not target:
-        return await message.reply_text("Reply to a user or give @username / ID.")
+        return await message.reply_text("Reply to a user or give ID.")
     perms = ChatPermissions(can_send_messages=True, can_send_media_messages=True, can_send_other_messages=True)
     await client.restrict_chat_member(message.chat.id, target.id, perms)
-    card = await _build_card(client, "UNMUTED", message.chat, message.from_user, target)
-    await client.send_photo(
-        message.chat.id,
-        card,
-        caption=_caption("UNMUTED", message.chat, message.from_user, target),
-        parse_mode=ParseMode.HTML,
-    )
+    await _send_unmute_card(client, message.chat, message.from_user, target)
 
 
 @app.on_callback_query(filters.regex(r"^mod_unmute:(-?\d+):(\d+)$"))
@@ -485,8 +529,65 @@ async def mod_unmute_cb(client, cq: CallbackQuery):
         await cq.message.delete()
     except Exception:
         pass
-    card = await _build_card(client, "UNMUTED", cq.message.chat, cq.from_user, target)
-    await client.send_photo(chat_id, card, caption=_caption("UNMUTED", cq.message.chat, cq.from_user, target), parse_mode=ParseMode.HTML)
+    await _send_unmute_card(client, cq.message.chat, cq.from_user, target)
+
+
+@app.on_message(filters.command("approve", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
+async def approve_cmd(client, message: Message):
+    if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
+        return
+    target = await _resolve_target(client, message)
+    if not target:
+        return await message.reply_text("Reply to a user or give ID.")
+    APPROVED.setdefault(message.chat.id, set()).add(target.id)
+    perms = ChatPermissions(
+        can_send_messages=True,
+        can_send_media_messages=True,
+        can_send_other_messages=True,
+        can_add_web_page_previews=True,
+        can_send_polls=True,
+    )
+    try:
+        await client.restrict_chat_member(message.chat.id, target.id, perms)
+    except Exception:
+        pass
+    await _send_approve_card(client, message.chat, message.from_user, target)
+
+
+@app.on_message(filters.command("unapprove", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
+async def unapprove_cmd(client, message: Message):
+    if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
+        return
+    target = await _resolve_target(client, message)
+    if not target:
+        return await message.reply_text("Reply to a user or give ID.")
+    APPROVED.get(message.chat.id, set()).discard(target.id)
+    perms = ChatPermissions(can_send_messages=True)
+    try:
+        await client.restrict_chat_member(message.chat.id, target.id, perms)
+    except Exception:
+        pass
+    await _send_unapprove_card(client, message.chat, message.from_user, target)
+
+
+@app.on_callback_query(filters.regex(r"^mod_unapprove:(-?\d+):(\d+)$"))
+async def mod_unapprove_cb(client, cq: CallbackQuery):
+    chat_id, user_id = int(cq.matches[0].group(1)), int(cq.matches[0].group(2))
+    if not cq.from_user or not await _is_admin(client, chat_id, cq.from_user.id):
+        return await cq.answer("Sirf admin unapprove kar sakta hai.", show_alert=True)
+    APPROVED.get(chat_id, set()).discard(user_id)
+    perms = ChatPermissions(can_send_messages=True)
+    try:
+        await client.restrict_chat_member(chat_id, user_id, perms)
+    except Exception:
+        pass
+    target = await client.get_users(user_id)
+    await cq.answer("Unapproved!", show_alert=False)
+    try:
+        await cq.message.delete()
+    except Exception:
+        pass
+    await _send_unapprove_card(client, cq.message.chat, cq.from_user, target)
 
 
 @app.on_message(filters.command(["warn", "resetwarns"], prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
@@ -495,16 +596,18 @@ async def warn_cmd(client, message: Message):
         return
     target = await _resolve_target(client, message)
     if not target:
-        return await message.reply_text("Reply to a user or give @username / ID.")
+        return await message.reply_text("Reply to a user or give ID.")
     key = (message.chat.id, target.id)
     if message.command[0].lower() == "resetwarns":
         WARNS[key] = 0
         card = await _build_card(client, "WARNS RESET", message.chat, message.from_user, target)
+        kb = await _add_me_kb(client)
         return await client.send_photo(
             message.chat.id,
             card,
             caption=_caption("WARNS RESET", message.chat, message.from_user, target, "• <b>Count :</b> <code>0/3</code>"),
             parse_mode=ParseMode.HTML,
+            reply_markup=kb,
         )
 
     count = WARNS.get(key, 0) + 1
@@ -517,4 +620,83 @@ async def warn_cmd(client, message: Message):
         title = f"WARN {count}/3"
 
     card = await _build_card(client, title, message.chat, message.from_user, target)
-    kb = _warn_kb(message.chat.id, targe
+    kb = _warn_kb(message.chat.id, target.id, count)
+    await client.send_photo(
+        message.chat.id,
+        card,
+        caption=_caption(title, message.chat, message.from_user, target, f"• <b>Count :</b> <code>{count}/3</code>"),
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+    )
+
+
+@app.on_callback_query(filters.regex(r"^mod_remwarn:(-?\d+):(\d+)$"))
+async def mod_remwarn_cb(client, cq: CallbackQuery):
+    chat_id, user_id = int(cq.matches[0].group(1)), int(cq.matches[0].group(2))
+    if not cq.from_user or not await _is_admin(client, chat_id, cq.from_user.id):
+        return await cq.answer("Sirf admin warn remove kar sakta hai.", show_alert=True)
+    key = (chat_id, user_id)
+    new_count = max(0, WARNS.get(key, 0) - 1)
+    WARNS[key] = new_count
+    target = await client.get_users(user_id)
+    title = f"WARN REMOVED ({new_count}/3)"
+    await cq.answer(f"Warn removed! Ab {new_count}/3", show_alert=False)
+    try:
+        await cq.message.delete()
+    except Exception:
+        pass
+    card = await _build_card(client, title, cq.message.chat, cq.from_user, target)
+    kb = _warn_kb(chat_id, user_id, new_count) or await _add_me_kb(client)
+    await client.send_photo(
+        chat_id,
+        card,
+        caption=_caption(title, cq.message.chat, cq.from_user, target, f"• <b>Count :</b> <code>{new_count}/3</code>"),
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+    )
+
+
+@app.on_message(filters.command("antiforward", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
+async def antiforward_toggle(client, message: Message):
+    if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
+        return
+    state = not ANTI_FORWARD.get(message.chat.id, False)
+    ANTI_FORWARD[message.chat.id] = state
+    await message.reply_text(f"Anti-Forward {'ON' if state else 'OFF'}.")
+
+
+@app.on_message(filters.forwarded & filters.group & ~BANNED_USERS)
+async def antiforward_guard(client, message: Message):
+    if not ANTI_FORWARD.get(message.chat.id) or not message.from_user:
+        return
+    if _is_approved(message.chat.id, message.from_user.id):
+        return
+    if await _is_admin(client, message.chat.id, message.from_user.id):
+        return
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    card = await _build_card(client, "ANTI-FORWARD", message.chat, message.from_user)
+    kb = await _add_me_kb(client)
+    await client.send_photo(
+        message.chat.id,
+        card,
+        caption=_caption("ANTI-FORWARD", message.chat, None, message.from_user),
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+    )
+
+
+@app.on_message(filters.command(["pin", "unpin"], prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
+async def pin_no_card(client, message: Message):
+    if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
+        return
+    if not message.reply_to_message:
+        return await message.reply_text("Reply to a message.")
+    if message.command[0].lower() == "pin":
+        await message.reply_to_message.pin(disable_notification=True)
+        await message.reply_text("Pinned.")
+    else:
+        await message.reply_to_message.unpin()
+        await message.reply_text("Unpinned.")
