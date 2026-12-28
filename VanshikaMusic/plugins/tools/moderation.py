@@ -3,11 +3,18 @@ import inspect
 import io
 import os
 import re
+import time
 import unicodedata
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from pyrogram import filters
 from pyrogram.enums import ChatMemberStatus, ChatType, ParseMode
-from pyrogram.types import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from pyrogram.types import (
+    ChatMemberUpdated,
+    ChatPermissions,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 from VanshikaMusic import app
 from config import BANNED_USERS
@@ -63,6 +70,18 @@ ACTION_THEMES = {
         "accent": (230, 188, 255, 255),
     },
 }
+
+_RECENT_MOD_EVENTS: dict[tuple[int, int, str], float] = {}
+
+
+def _should_skip_duplicate(chat_id: int, user_id: int, action: str, window: float = 8.0) -> bool:
+    now = time.monotonic()
+    key = (chat_id, user_id, action)
+    last = _RECENT_MOD_EVENTS.get(key, 0.0)
+    if now - last < window:
+        return True
+    _RECENT_MOD_EVENTS[key] = now
+    return False
 
 
 def _load_font(size: int):
@@ -354,8 +373,10 @@ async def ban_cmd(client, message: Message):
         except Exception:
             pass
     try:
-        await client.ban_chat_member(message.chat.id, target.id)
         action = "DBANNED" if is_dban else "BANNED"
+        _should_skip_duplicate(message.chat.id, target.id, action, window=2.0)
+        _RECENT_MOD_EVENTS[(message.chat.id, target.id, action)] = time.monotonic()
+        await client.ban_chat_member(message.chat.id, target.id)
         caption = _build_caption(message.chat, action, message.from_user, target)
         await _send_mod_card(client, message.chat.id, action, message.from_user, target, caption)
     except Exception as e:
@@ -370,6 +391,7 @@ async def unban_cmd(client, message: Message):
     if not target:
         return await message.reply_text("Reply to a user or provide @username / ID.")
     try:
+        _RECENT_MOD_EVENTS[(message.chat.id, target.id, "UNBANNED")] = time.monotonic()
         await client.unban_chat_member(message.chat.id, target.id)
         caption = _build_caption(message.chat, "UNBANNED", message.from_user, target)
         await _send_mod_card(client, message.chat.id, "UNBANNED", message.from_user, target, caption)
@@ -385,6 +407,7 @@ async def kick_cmd(client, message: Message):
     if not target:
         return await message.reply_text("Reply to a user or provide @username / ID.")
     try:
+        _RECENT_MOD_EVENTS[(message.chat.id, target.id, "KICKED")] = time.monotonic()
         await client.ban_chat_member(message.chat.id, target.id)
         await client.unban_chat_member(message.chat.id, target.id)
         caption = _build_caption(message.chat, "KICKED", message.from_user, target)
@@ -399,6 +422,7 @@ async def kickme_cmd(client, message: Message):
     if not user:
         return
     try:
+        _RECENT_MOD_EVENTS[(message.chat.id, user.id, "KICKME")] = time.monotonic()
         await client.ban_chat_member(message.chat.id, user.id)
         await client.unban_chat_member(message.chat.id, user.id)
         caption = _build_caption(message.chat, "KICKME", user, user)
@@ -416,6 +440,7 @@ async def promote_cmd(client, message: Message):
         return await message.reply_text("Reply to a user or provide @username / ID.")
     title = " ".join(message.command[2:]).strip() if len(message.command) > 2 else "Admin"
     try:
+        _RECENT_MOD_EVENTS[(message.chat.id, target.id, "PROMOTED")] = time.monotonic()
         me = await client.get_chat_member(message.chat.id, (await client.get_me()).id)
         privs = me.privileges
         await client.promote_chat_member(message.chat.id, target.id, privileges=privs)
@@ -439,8 +464,50 @@ async def demote_cmd(client, message: Message):
     if not target:
         return await message.reply_text("Reply to a user or provide @username / ID.")
     try:
+        _RECENT_MOD_EVENTS[(message.chat.id, target.id, "DEMOTED")] = time.monotonic()
         await client.promote_chat_member(message.chat.id, target.id, privileges=ChatPermissions())
         caption = _build_caption(message.chat, "DEMOTED", message.from_user, target)
         await _send_mod_card(client, message.chat.id, "DEMOTED", message.from_user, target, caption)
     except Exception as e:
         await message.reply_text(f"Failed: {e}")
+
+
+@app.on_chat_member_updated(filters.group & ~BANNED_USERS)
+async def manual_moderation_watcher(client, update: ChatMemberUpdated):
+    chat = update.chat
+    actor = update.from_user
+    old_m = update.old_chat_member
+    new_m = update.new_chat_member
+
+    if not chat or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        return
+    if not new_m or not new_m.user:
+        return
+
+    target = new_m.user
+    old_status = getattr(old_m, "status", None)
+    new_status = getattr(new_m, "status", None)
+    if old_status == new_status:
+        return
+
+    action = None
+    if new_status == ChatMemberStatus.BANNED:
+        action = "BANNED"
+    elif old_status == ChatMemberStatus.BANNED and new_status == ChatMemberStatus.LEFT:
+        action = "UNBANNED"
+    elif (
+        old_status in (ChatMemberStatus.MEMBER, ChatMemberStatus.RESTRICTED, ChatMemberStatus.ADMINISTRATOR)
+        and new_status == ChatMemberStatus.LEFT
+    ):
+        action = "KICKED"
+    elif old_status != ChatMemberStatus.ADMINISTRATOR and new_status == ChatMemberStatus.ADMINISTRATOR:
+        action = "PROMOTED"
+    elif old_status == ChatMemberStatus.ADMINISTRATOR and new_status != ChatMemberStatus.ADMINISTRATOR:
+        action = "DEMOTED"
+
+    if not action or _should_skip_duplicate(chat.id, target.id, action):
+        return
+
+    effective_actor = actor or target
+    caption = _build_caption(chat, action, effective_actor, target)
+    await _send_mod_card(client, chat.id, action, effective_actor, target, caption)
