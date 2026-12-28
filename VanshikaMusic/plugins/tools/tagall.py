@@ -1,13 +1,14 @@
 import asyncio
+import html
 from pyrogram import filters
-from pyrogram.enums import ChatMemberStatus, ChatType
+from pyrogram.enums import ChatMemberStatus, ChatType, ParseMode
 from pyrogram.errors import FloodWait
 from pyrogram.types import Message
 
 from VanshikaMusic import app
 from config import BANNED_USERS
 
-SPAM_CHATS = set()
+ACTIVE_TAG_CHATS = set()
 
 
 async def is_admin(chat_id: int, user_id: int) -> bool:
@@ -18,8 +19,14 @@ async def is_admin(chat_id: int, user_id: int) -> bool:
         return False
 
 
+def format_mention(user) -> str:
+    name = (user.first_name or user.username or "Member").strip()
+    safe_name = html.escape(name)
+    return f'<a href="tg://user?id={user.id}">{safe_name}</a>'
+
+
 @app.on_message(
-    filters.command(["tagall", "all", "mentionall"], prefixes=["/", "@", "."])
+    filters.command(["all", "tagall", "mentionall"], prefixes=["/", "@", "."])
     & filters.group
     & ~BANNED_USERS
 )
@@ -30,71 +37,104 @@ async def tag_all_members(client, message: Message):
         return await message.reply_text("This command only works in groups.")
 
     if not message.from_user or not await is_admin(chat_id, message.from_user.id):
-        return await message.reply_text("Only admins can use tag-all.")
+        return await message.reply_text("Only admins can start tag-all.")
 
-    if chat_id in SPAM_CHATS:
-        return await message.reply_text("Tagging is already running in this chat. Use /cancel to stop.")
+    if chat_id in ACTIVE_TAG_CHATS:
+        return await message.reply_text(
+            "Tagging is already running. Use /stop or /cancel to stop it."
+        )
 
     if message.reply_to_message:
-        custom_text = message.reply_to_message.text or message.reply_to_message.caption or ""
+        custom_text = (
+            message.reply_to_message.text
+            or message.reply_to_message.caption
+            or ""
+        ).strip()
     else:
         parts = message.text.split(None, 1)
-        custom_text = parts[1] if len(parts) > 1 else ""
+        custom_text = parts[1].strip() if len(parts) > 1 else ""
 
-    SPAM_CHATS.add(chat_id)
-    count = 0
+    ACTIVE_TAG_CHATS.add(chat_id)
+    seen_ids = set()
     mentions = []
+    total_tagged = 0
+
+    # Include the command sender so you are also mentioned
+    seen_ids.add(message.from_user.id)
+    mentions.append(format_mention(message.from_user))
+    total_tagged += 1
+
+    # Clean fancy header
+    if custom_text:
+        header = f"✦ <b>{html.escape(custom_text)}</b> ✦\n\n"
+    else:
+        header = "✦ <b>ᴍᴇɴᴛɪᴏɴ ᴀʟʟ</b> ✦\n\n"
 
     try:
         async for member in client.get_chat_members(chat_id):
-            if chat_id not in SPAM_CHATS:
+            if chat_id not in ACTIVE_TAG_CHATS:
                 break
 
             user = member.user
-            if not user or user.is_bot or user.is_deleted:
+            if not user or user.is_bot or user.is_deleted or user.id in seen_ids:
                 continue
 
-            mentions.append(f"[{user.first_name}](tg://user?id={user.id})")
-            count += 1
+            seen_ids.add(user.id)
+            mentions.append(format_mention(user))
+            total_tagged += 1
 
+            # 5 clean clickable names per message
             if len(mentions) == 5:
-                text = f"{custom_text}\n\n" if custom_text else ""
-                text += " • ".join(mentions)
+                body = "\n".join(f"• {m}" for m in mentions)
                 try:
-                    await client.send_message(chat_id, text, disable_web_page_preview=True)
+                    await client.send_message(
+                        chat_id,
+                        f"{header}{body}",
+                        parse_mode=ParseMode.HTML,
+                        disable_web_page_preview=True,
+                    )
                 except FloodWait as e:
                     await asyncio.sleep(e.value)
                 except Exception:
                     pass
                 mentions = []
-                await asyncio.sleep(2)
+                await asyncio.sleep(2.5)
 
-        if mentions and chat_id in SPAM_CHATS:
-            text = f"{custom_text}\n\n" if custom_text else ""
-            text += " • ".join(mentions)
+        if mentions and chat_id in ACTIVE_TAG_CHATS:
+            body = "\n".join(f"• {m}" for m in mentions)
             try:
-                await client.send_message(chat_id, text, disable_web_page_preview=True)
+                await client.send_message(
+                    chat_id,
+                    f"{header}{body}",
+                    parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                )
             except Exception:
                 pass
 
-        if chat_id in SPAM_CHATS:
-            await message.reply_text(f"Tagging finished. Total tagged: {count}")
+        if chat_id in ACTIVE_TAG_CHATS:
+            await client.send_message(
+                chat_id,
+                f"✦ <b>ᴅᴏɴᴇ</b> • ᴛᴏᴛᴀʟ: <b>{total_tagged}</b>",
+                parse_mode=ParseMode.HTML,
+            )
     finally:
-        SPAM_CHATS.discard(chat_id)
+        ACTIVE_TAG_CHATS.discard(chat_id)
 
 
 @app.on_message(
-    filters.command(["cancel", "stoptag", "tagoff"], prefixes=["/", "."])
+    filters.command(["stop", "cancel", "stoptag", "tagoff"], prefixes=["/", "."])
     & filters.group
     & ~BANNED_USERS
 )
-async def cancel_tag_all(client, message: Message):
+async def stop_tag_all(client, message: Message):
     chat_id = message.chat.id
+
     if not message.from_user or not await is_admin(chat_id, message.from_user.id):
         return await message.reply_text("Only admins can stop tagging.")
 
-    if chat_id not in SPAM_CHATS:
-        return await message.reply_text("No tagging is currently running.")
+    if chat_id not in ACTIVE_TAG_CHATS:
+        return await message.reply_text("No tagging is active in this group.")
 
-    SPAM_CHATS.discard(chat_id)
-    await message.reply_text("Tagging stopped.")
+    ACTIVE_TAG_CHATS.discard(chat_id)
+    await message.reply_text("✦ <b>ᴛᴀɢɢɪɴɢ sᴛᴏᴘᴘᴇᴅ</b>", parse_mode=ParseMode.HTML)
