@@ -4,6 +4,7 @@ import io
 import itertools
 import os
 import re
+import unicodedata
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from pyrogram import filters
 from pyrogram.enums import ChatMemberStatus, ParseMode
@@ -83,9 +84,27 @@ def _entity_name(entity, fallback: str = "User") -> str:
     return fallback
 
 
+def _normalize_card_text(text: str) -> str:
+    norm = unicodedata.normalize("NFKC", text or "")
+    norm = re.sub(r"[\r\n\t]+", " ", norm)
+    safe_chars = []
+    for ch in norm:
+        cat = unicodedata.category(ch)
+        if cat.startswith(("L", "N")) and ord(ch) < 0x1F000:
+            safe_chars.append(ch)
+        elif ch in " -_.:/()[]":
+            safe_chars.append(ch)
+    cleaned = re.sub(r"\s+", " ", "".join(safe_chars)).strip()
+    return cleaned
+
+
 def _short_label(entity, fallback: str = "User", limit: int = 22) -> str:
-    txt = re.sub(r"[\r\n\t]+", " ", _entity_name(entity, fallback)).strip() or fallback
-    return (txt[:limit] + "…") if len(txt) > limit else txt
+    raw = _entity_name(entity, fallback)
+    cleaned = _normalize_card_text(raw)
+    if not cleaned:
+        uid = getattr(entity, "id", None)
+        cleaned = f"{fallback} {uid}" if uid is not None else fallback
+    return (cleaned[:limit] + "…") if len(cleaned) > limit else cleaned
 
 
 def _name_tag(entity) -> str:
@@ -104,7 +123,7 @@ def _avatar_bg_color(entity) -> tuple[int, int, int, int]:
 
 
 def _first_letter(entity, label: str = "U") -> str:
-    raw = _entity_name(entity, label).strip()
+    raw = _normalize_card_text(_entity_name(entity, label))
     for ch in raw:
         if ch.isalnum():
             return ch.upper()
@@ -221,14 +240,14 @@ async def _build_card(client, title: str, chat, left_entity, right_entity=None) 
     draw = ImageDraw.Draw(canvas)
     draw.rounded_rectangle((26, 26, w - 26, h - 26), radius=34, outline=theme["ring"], width=5)
 
-    tf = _load_font(60)
+    tf = _load_font(58)
     tb = draw.textbbox((0, 0), title, font=tf)
-    draw.text(((w - (tb[2] - tb[0])) // 2, 48), title, fill=(255, 255, 255, 255), font=tf)
+    draw.text(((w - (tb[2] - tb[0])) // 2, 56), title, fill=(255, 255, 255, 255), font=tf)
 
-    gc_lbl = _short_label(chat, "GC", 34)
-    gf = _load_font(32)
+    gc_lbl = f"GC: {_short_label(chat, 'GC', 30)}"
+    gf = _load_font(34)
     gb = draw.textbbox((0, 0), gc_lbl, font=gf)
-    draw.text(((w - (gb[2] - gb[0])) // 2, 122), gc_lbl, fill=theme["accent"], font=gf)
+    draw.text(((w - (gb[2] - gb[0])) // 2, 132), gc_lbl, fill=theme["accent"], font=gf)
 
     left_av = await _get_dp(client, left_entity.id) if left_entity else None
     left_lbl = _short_label(left_entity, "Admin", 20)
@@ -236,25 +255,25 @@ async def _build_card(client, title: str, chat, left_entity, right_entity=None) 
     if right_entity is not None:
         right_av = await _get_dp(client, right_entity.id)
         right_lbl = _short_label(right_entity, "User", 20)
-        _paste_dp(canvas, left_av, 270, 345, 220, (255, 255, 255, 230), left_entity, left_lbl)
-        _paste_dp(canvas, right_av, 1010, 345, 220, theme["ring"], right_entity, right_lbl)
+        _paste_dp(canvas, left_av, 270, 355, 210, (255, 255, 255, 230), left_entity, left_lbl)
+        _paste_dp(canvas, right_av, 1010, 355, 210, theme["ring"], right_entity, right_lbl)
 
         draw = ImageDraw.Draw(canvas)
         af = _load_font(72)
         ab = draw.textbbox((0, 0), "->", font=af)
-        draw.text(((w - (ab[2] - ab[0])) // 2, 305), "->", fill=theme["accent"], font=af)
+        draw.text(((w - (ab[2] - ab[0])) // 2, 315), "->", fill=theme["accent"], font=af)
 
         nf = _load_font(38)
         lb = draw.textbbox((0, 0), left_lbl, font=nf)
         rb = draw.textbbox((0, 0), right_lbl, font=nf)
-        draw.text((270 - (lb[2] - lb[0]) // 2, 482), left_lbl, fill=(255, 255, 255, 255), font=nf)
-        draw.text((1010 - (rb[2] - rb[0]) // 2, 482), right_lbl, fill=theme["accent"], font=nf)
+        draw.text((270 - (lb[2] - lb[0]) // 2, 488), left_lbl, fill=(255, 255, 255, 255), font=nf)
+        draw.text((1010 - (rb[2] - rb[0]) // 2, 488), right_lbl, fill=theme["accent"], font=nf)
     else:
-        _paste_dp(canvas, left_av, 640, 345, 230, theme["ring"], left_entity, left_lbl)
+        _paste_dp(canvas, left_av, 640, 355, 220, theme["ring"], left_entity, left_lbl)
         draw = ImageDraw.Draw(canvas)
         nf = _load_font(42)
         lb = draw.textbbox((0, 0), left_lbl, font=nf)
-        draw.text((640 - (lb[2] - lb[0]) // 2, 486), left_lbl, fill=(255, 255, 255, 255), font=nf)
+        draw.text((640 - (lb[2] - lb[0]) // 2, 492), left_lbl, fill=(255, 255, 255, 255), font=nf)
 
     ff = _load_font(28)
     fb = draw.textbbox((0, 0), "GEMINI MUSIC • MODERATION", font=ff)
