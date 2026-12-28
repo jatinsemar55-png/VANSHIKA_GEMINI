@@ -68,28 +68,14 @@ def _raw_user_name(user) -> str:
     return str(getattr(user, "id", "User"))
 
 
-def _card_user_name(user, limit: int = 28) -> str:
-    raw = unicodedata.normalize("NFKC", _raw_user_name(user))
-    raw = re.sub(r"[\r\n\t]+", " ", raw)
-    # Fancy brackets/music symbols हटाकर clean text रखते हैं ताकि boxes न बनें
-    cleaned = "".join(
-        ch for ch in raw
-        if unicodedata.category(ch).startswith(("L", "N")) or ch in " -_.:/()&+"
-    )
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    if not cleaned:
-        cleaned = "Member"
-    return (cleaned[:limit] + "…") if len(cleaned) > limit else cleaned
-
-
-def _card_gc_name(chat, limit: int = 28) -> str:
-    title = getattr(chat, "title", None) or "GC"
-    norm = unicodedata.normalize("NFKC", str(title))
+def _clean_card_text(text: str, fallback: str, limit: int = 28) -> str:
+    norm = unicodedata.normalize("NFKC", text or "")
+    norm = re.sub(r"[\r\n\t]+", " ", norm)
     cleaned = "".join(
         ch for ch in norm
         if unicodedata.category(ch).startswith(("L", "N")) or ch in " -_.:/()&+"
     )
-    cleaned = re.sub(r"\s+", " ", cleaned).strip() or "GC"
+    cleaned = re.sub(r"\s+", " ", cleaned).strip() or fallback
     return (cleaned[:limit] + "…") if len(cleaned) > limit else cleaned
 
 
@@ -101,8 +87,8 @@ def _avatar_bg_color(entity) -> tuple[int, int, int, int]:
     return AVATAR_BG_COLORS[sum(ord(c) for c in label) % len(AVATAR_BG_COLORS)]
 
 
-def _first_letter(entity) -> str:
-    for ch in _card_user_name(entity, limit=10):
+def _first_letter(user) -> str:
+    for ch in _clean_card_text(_raw_user_name(user), "U", limit=10):
         if ch.isalnum():
             return ch.upper()
     return "U"
@@ -166,7 +152,6 @@ async def _build_welcome_card(client, chat, user) -> io.BytesIO:
     draw = ImageDraw.Draw(canvas)
     draw.rounded_rectangle((28, 28, w - 28, h - 28), radius=34, outline=(74, 222, 128, 255), width=5)
 
-    # DP / Avatar
     size = 240
     cx, cy = 260, 360
     av = await _get_dp(client, user.id)
@@ -200,10 +185,9 @@ async def _build_welcome_card(client, chat, user) -> io.BytesIO:
     canvas.paste(ring, (cx - size // 2 - ring_pad, cy - size // 2 - ring_pad), ring)
     canvas.paste(av, (cx - size // 2, cy - size // 2), mask)
 
-    # Text block
     draw = ImageDraw.Draw(canvas)
-    gc_name = _card_gc_name(chat)
-    user_name = _card_user_name(user)
+    gc_name = _clean_card_text(getattr(chat, "title", None) or "GC", "GC", 28)
+    user_name = _clean_card_text(_raw_user_name(user), "Member", 28)
 
     draw.text((440, 175), f"Welcome to {gc_name}", fill=(134, 239, 172, 255), font=_load_font(44))
     draw.text((440, 265), user_name, fill=(255, 255, 255, 255), font=_load_font(62))
@@ -234,9 +218,7 @@ def _caption(chat, user) -> str:
     name = html.escape(_raw_user_name(user))
     uid = user.id
     mention = f'<a href="tg://user?id={uid}">{name}</a>'
-    username_line = (
-        f"@{html.escape(user.username)}" if getattr(user, "username", None) else "—"
-    )
+    username_line = f"@{html.escape(user.username)}" if getattr(user, "username", None) else "—"
     lines = [
         f"<b>✦ WELCOME TO {gc} ✦</b>",
         f"• <b>NAME :</b> {mention}",
@@ -249,30 +231,33 @@ def _caption(chat, user) -> str:
 
 @app.on_chat_member_updated(filters.group & ~BANNED_USERS)
 async def welcome_watcher(client, update: ChatMemberUpdated):
-    chat = update.chat
-    old_m, new_m = update.old_chat_member, update.new_chat_member
-    if not chat or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP) or not new_m or not new_m.user:
-        return
+    try:
+        chat = update.chat
+        old_m, new_m = update.old_chat_member, update.new_chat_member
+        if not chat or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP) or not new_m or not new_m.user:
+            return
 
-    old_s = getattr(old_m, "status", None)
-    new_s = getattr(new_m, "status", None)
-    if old_s == new_s:
-        return
+        old_s = getattr(old_m, "status", None)
+        new_s = getattr(new_m, "status", None)
+        if old_s == new_s:
+            return
 
-    joined = old_s in (None, ChatMemberStatus.LEFT, ChatMemberStatus.BANNED) and new_s in (
-        ChatMemberStatus.MEMBER,
-        ChatMemberStatus.RESTRICTED,
-    )
-    if not joined:
-        return
+        joined = old_s in (None, ChatMemberStatus.LEFT, ChatMemberStatus.BANNED) and new_s in (
+            ChatMemberStatus.MEMBER,
+            ChatMemberStatus.RESTRICTED,
+        )
+        if not joined:
+            return
 
-    user = new_m.user
-    card = await _build_welcome_card(client, chat, user)
-    kb = await _add_me_kb(client)
-    await client.send_photo(
-        chat.id,
-        card,
-        caption=_caption(chat, user),
-        parse_mode=ParseMode.HTML,
-        reply_markup=kb,
-    )
+        user = new_m.user
+        card = await _build_welcome_card(client, chat, user)
+        kb = await _add_me_kb(client)
+        await client.send_photo(
+            chat.id,
+            card,
+            caption=_caption(chat, user),
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+        )
+    except Exception as e:
+        print(f"[welcome_watcher] error: {e}")
