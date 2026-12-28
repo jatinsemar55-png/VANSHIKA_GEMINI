@@ -1,14 +1,14 @@
 import html
 import inspect
 import io
+import itertools
 import os
 import re
-import time
-import unicodedata
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from pyrogram import filters
 from pyrogram.enums import ChatMemberStatus, ChatType, ParseMode
 from pyrogram.types import (
+    CallbackQuery,
     ChatMemberUpdated,
     ChatPermissions,
     InlineKeyboardButton,
@@ -19,6 +19,9 @@ from pyrogram.types import (
 from VanshikaMusic import app
 from config import BANNED_USERS
 
+WARNS: dict[tuple[int, int], int] = {}
+ANTI_FORWARD: dict[int, bool] = {}
+
 FONT_CANDIDATES = [
     "assets/font.ttf",
     "assets/arial.ttf",
@@ -26,156 +29,128 @@ FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
 ]
 
-ACTION_THEMES = {
-    "BANNED": {
-        "bg": (28, 7, 13, 255),
-        "glow": (255, 48, 76, 165),
-        "ring": (255, 72, 102, 255),
-        "accent": (255, 155, 172, 255),
-    },
-    "DBANNED": {
-        "bg": (30, 11, 6, 255),
-        "glow": (255, 96, 24, 165),
-        "ring": (255, 124, 48, 255),
-        "accent": (255, 196, 148, 255),
-    },
-    "UNBANNED": {
-        "bg": (7, 25, 18, 255),
-        "glow": (24, 224, 134, 160),
-        "ring": (56, 242, 158, 255),
-        "accent": (152, 255, 208, 255),
-    },
-    "KICKED": {
-        "bg": (29, 17, 6, 255),
-        "glow": (255, 148, 20, 165),
-        "ring": (255, 174, 46, 255),
-        "accent": (255, 218, 138, 255),
-    },
-    "KICKME": {
-        "bg": (7, 22, 29, 255),
-        "glow": (18, 212, 242, 160),
-        "ring": (56, 232, 255, 255),
-        "accent": (158, 246, 255, 255),
-    },
-    "PROMOTED": {
-        "bg": (9, 15, 33, 255),
-        "glow": (54, 132, 255, 165),
-        "ring": (92, 172, 255, 255),
-        "accent": (176, 218, 255, 255),
-    },
-    "DEMOTED": {
-        "bg": (23, 9, 32, 255),
-        "glow": (174, 66, 255, 165),
-        "ring": (198, 112, 255, 255),
-        "accent": (230, 188, 255, 255),
-    },
-}
+PALETTE_ROTATION = [
+    {"bg": (28, 7, 13, 255), "glow": (255, 48, 76, 165), "ring": (255, 72, 102, 255), "accent": (255, 155, 172, 255)},
+    {"bg": (7, 25, 18, 255), "glow": (24, 224, 134, 160), "ring": (56, 242, 158, 255), "accent": (152, 255, 208, 255)},
+    {"bg": (9, 15, 33, 255), "glow": (54, 132, 255, 165), "ring": (92, 172, 255, 255), "accent": (176, 218, 255, 255)},
+    {"bg": (29, 17, 6, 255), "glow": (255, 148, 20, 165), "ring": (255, 174, 46, 255), "accent": (255, 218, 138, 255)},
+    {"bg": (23, 9, 32, 255), "glow": (174, 66, 255, 165), "ring": (198, 112, 255, 255), "accent": (230, 188, 255, 255)},
+    {"bg": (7, 22, 29, 255), "glow": (18, 212, 242, 160), "ring": (56, 232, 255, 255), "accent": (158, 246, 255, 255)},
+]
+_THEME_CYCLE = itertools.cycle(PALETTE_ROTATION)
 
-_RECENT_MOD_EVENTS: dict[tuple[int, int, str], float] = {}
-
-
-def _should_skip_duplicate(chat_id: int, user_id: int, action: str, window: float = 8.0) -> bool:
-    now = time.monotonic()
-    key = (chat_id, user_id, action)
-    last = _RECENT_MOD_EVENTS.get(key, 0.0)
-    if now - last < window:
-        return True
-    _RECENT_MOD_EVENTS[key] = now
-    return False
+AVATAR_BG_COLORS = [
+    (229, 57, 53, 255),     # 1. Red
+    (67, 160, 71, 255),     # 2. Green
+    (30, 136, 229, 255),    # 3. Blue
+    (251, 140, 0, 255),     # 4. Orange
+    (142, 36, 170, 255),    # 5. Purple
+    (0, 172, 193, 255),     # 6. Cyan
+    (216, 27, 96, 255),     # 7. Pink
+    (0, 137, 123, 255),     # 8. Teal
+    (94, 53, 177, 255),     # 9. Indigo
+    (244, 81, 30, 255),     # 10. Deep Orange
+    (124, 179, 66, 255),    # 11. Lime Green
+    (57, 73, 171, 255),     # 12. Royal Blue
+    (192, 202, 51, 255),    # 13. Yellow Olive
+    (109, 76, 65, 255),     # 14. Brown
+    (84, 110, 122, 255),    # 15. Slate
+    (233, 30, 99, 255),     # 16. Rose
+]
 
 
 def _load_font(size: int):
-    for path in FONT_CANDIDATES:
-        if os.path.exists(path):
+    for p in FONT_CANDIDATES:
+        if os.path.exists(p):
             try:
-                return ImageFont.truetype(path, size)
+                return ImageFont.truetype(p, size)
             except Exception:
                 pass
     return ImageFont.load_default()
 
 
-def _clean_name(text: str, fallback: str = "User") -> str:
-    if not text:
+def _entity_name(entity, fallback: str = "User") -> str:
+    if not entity:
         return fallback
-    normalized = unicodedata.normalize("NFKD", text)
-    ascii_text = "".join(ch for ch in normalized if ord(ch) < 128)
-    cleaned = re.sub(r"[^A-Za-z0-9 ._\-xX*+]", " ", ascii_text)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return cleaned if cleaned else fallback
-
-
-def _fit_text(draw: ImageDraw.ImageDraw, text: str, max_width: int, max_size: int, min_size: int):
-    cleaned = _clean_name(text, "User")
-    step = 4 if (max_size - min_size) >= 28 else 2
-    for size in range(max_size, min_size - 1, -step):
-        font = _load_font(size)
-        bbox = draw.textbbox((0, 0), cleaned, font=font)
-        if (bbox[2] - bbox[0]) <= max_width:
-            return cleaned, font
-
-    font = _load_font(min_size)
-    trimmed = cleaned
-    while len(trimmed) > 1:
-        trimmed = trimmed[:-1].rstrip()
-        candidate = trimmed + "..."
-        bbox = draw.textbbox((0, 0), candidate, font=font)
-        if (bbox[2] - bbox[0]) <= max_width:
-            return candidate, font
-    return "...", font
-
-
-def _add_me_keyboard() -> InlineKeyboardMarkup:
-    bot_username = getattr(app, "username", None) or "GeminiMusicsbot"
-    return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton(
-                    text="Add Me",
-                    url=f"https://t.me/{bot_username}?startgroup=true",
-                )
-            ]
-        ]
-    )
-
-
-def _display_name(user) -> str:
-    if not user:
-        return "User"
+    if getattr(entity, "title", None):
+        return str(entity.title).strip()
     full = " ".join(
-        p for p in [getattr(user, "first_name", ""), getattr(user, "last_name", "")] if p
+        p for p in [getattr(entity, "first_name", ""), getattr(entity, "last_name", "")] if p
     ).strip()
-    return full or getattr(user, "username", "") or str(user.id)
+    if full:
+        return full
+    if getattr(entity, "id", None) is not None:
+        return str(entity.id)
+    return fallback
 
 
-def _format_username(entity) -> str:
-    uname = getattr(entity, "username", None)
-    return f"@{uname}" if uname else "None"
+def _short_label(entity, fallback: str = "User", limit: int = 22) -> str:
+    txt = re.sub(r"[\r\n\t]+", " ", _entity_name(entity, fallback)).strip() or fallback
+    return (txt[:limit] + "…") if len(txt) > limit else txt
 
 
-def _user_tag(user) -> str:
-    name = html.escape(_display_name(user))
-    return f'<a href="tg://user?id={user.id}">{name}</a>'
+def _name_tag(entity) -> str:
+    name = html.escape(_entity_name(entity))
+    uid = getattr(entity, "id", None)
+    return f'<a href="tg://user?id={uid}">{name}</a>' if uid is not None else name
 
 
-async def _fetch_avatar(client, user_id: int) -> Image.Image | None:
+def _avatar_bg_color(entity) -> tuple[int, int, int, int]:
+    uid = getattr(entity, "id", None)
+    if isinstance(uid, int):
+        return AVATAR_BG_COLORS[abs(uid) % len(AVATAR_BG_COLORS)]
+    label = _entity_name(entity, "U")
+    idx = sum(ord(ch) for ch in label) % len(AVATAR_BG_COLORS)
+    return AVATAR_BG_COLORS[idx]
+
+
+def _first_letter(entity, label: str = "U") -> str:
+    raw = _entity_name(entity, label).strip()
+    for ch in raw:
+        if ch.isalnum():
+            return ch.upper()
+    return "U"
+
+
+async def _is_admin(client, chat_id: int, user_id: int) -> bool:
+    try:
+        m = await client.get_chat_member(chat_id, user_id)
+        return m.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+    except Exception:
+        return False
+
+
+async def _resolve_target(client, message: Message):
+    if message.reply_to_message and message.reply_to_message.from_user:
+        return message.reply_to_message.from_user
+    if len(message.command) > 1:
+        raw = message.command[1].lstrip("@")
+        try:
+            return await client.get_users(int(raw) if raw.isdigit() else raw)
+        except Exception:
+            return None
+    return None
+
+
+async def _get_dp(client, entity_id: int):
     temp_path = None
     try:
-        chat_obj = await client.get_chat(user_id)
-        photo = getattr(chat_obj, "photo", None)
         file_id = None
-        if photo:
-            file_id = getattr(photo, "big_file_id", None) or getattr(photo, "small_file_id", None)
+        getter = client.get_chat_photos(entity_id, limit=1)
+        if inspect.isasyncgen(getter):
+            async for p in getter:
+                file_id = getattr(p, "file_id", None)
+                break
+        else:
+            photos = await getter if inspect.isawaitable(getter) else getter
+            if photos:
+                file_id = getattr(photos[0], "file_id", None)
 
         if not file_id:
-            getter = client.get_chat_photos(user_id, limit=1)
-            if inspect.isasyncgen(getter):
-                async for p in getter:
-                    file_id = getattr(p, "file_id", None)
-                    break
-            else:
-                photos = await getter if inspect.isawaitable(getter) else getter
-                if photos:
-                    file_id = getattr(photos[0], "file_id", None)
+            chat_obj = await client.get_chat(entity_id)
+            photo = getattr(chat_obj, "photo", None)
+            if photo:
+                file_id = getattr(photo, "big_file_id", None) or getattr(photo, "small_file_id", None)
 
         if not file_id:
             return None
@@ -203,184 +178,136 @@ async def _fetch_avatar(client, user_id: int) -> Image.Image | None:
     return None
 
 
-def _paste_avatar(
-    canvas: Image.Image,
-    avatar: Image.Image | None,
-    cx: int,
-    cy: int,
-    size: int,
-    ring_color,
-    fallback_color,
-    label: str = "?",
-):
-    if avatar is None:
-        avatar = Image.new("RGBA", (size, size), (24, 28, 44, 255))
-        d = ImageDraw.Draw(avatar)
-        d.ellipse((18, 18, size - 18, size - 18), fill=fallback_color)
-        initials = "".join(part[0].upper() for part in _clean_name(label, "?").split()[:2]) or "?"
-        font = _load_font(88)
-        bb = d.textbbox((0, 0), initials, font=font)
+def _paste_dp(canvas: Image.Image, av, cx: int, cy: int, size: int, ring, entity, label: str):
+    if av is None:
+        bg_col = _avatar_bg_color(entity)
+        letter = _first_letter(entity, label)
+        av = Image.new("RGBA", (size, size), bg_col)
+        d = ImageDraw.Draw(av)
+        f = _load_font(112)
+        bb = d.textbbox((0, 0), letter, font=f)
         d.text(
-            ((size - (bb[2] - bb[0])) // 2, (size - (bb[3] - bb[1])) // 2 - 6),
-            initials,
+            ((size - (bb[2] - bb[0])) // 2, (size - (bb[3] - bb[1])) // 2 - 8),
+            letter,
             fill=(255, 255, 255, 255),
-            font=font,
+            font=f,
         )
     else:
-        aw, ah = avatar.size
-        side = min(aw, ah)
-        left = (aw - side) // 2
-        top = (ah - side) // 2
-        avatar = avatar.crop((left, top, left + side, top + side)).resize(
+        w, h = av.size
+        side = min(w, h)
+        av = av.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2)).resize(
             (size, size), Image.Resampling.LANCZOS
         )
 
     mask = Image.new("L", (size, size), 0)
     ImageDraw.Draw(mask).ellipse((0, 0, size, size), fill=255)
+    pad = 12
+    ring_img = Image.new("RGBA", (size + pad * 2, size + pad * 2), (0, 0, 0, 0))
+    ImageDraw.Draw(ring_img).ellipse((0, 0, size + pad * 2, size + pad * 2), outline=ring, width=10)
+    ring_img = ring_img.filter(ImageFilter.GaussianBlur(radius=2))
+    canvas.paste(ring_img, (cx - size // 2 - pad, cy - size // 2 - pad), ring_img)
+    canvas.paste(av, (cx - size // 2, cy - size // 2), mask)
 
-    pad = 14
-    ring = Image.new("RGBA", (size + pad * 2, size + pad * 2), (0, 0, 0, 0))
-    ImageDraw.Draw(ring).ellipse((0, 0, size + pad * 2, size + pad * 2), outline=ring_color, width=12)
-    ring = ring.filter(ImageFilter.GaussianBlur(radius=2))
-    canvas.paste(ring, (cx - size // 2 - pad, cy - size // 2 - pad), ring)
-    canvas.paste(avatar, (cx - size // 2, cy - size // 2), mask)
 
-
-async def _build_mod_card(client, action: str, actor, target) -> io.BytesIO:
+async def _build_card(client, title: str, chat, left_entity, right_entity=None) -> io.BytesIO:
+    theme = next(_THEME_CYCLE)
     w, h = 1280, 720
-    theme = ACTION_THEMES.get(action, ACTION_THEMES["BANNED"])
-
     base = Image.new("RGBA", (w, h), theme["bg"])
     glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     g = ImageDraw.Draw(glow)
     g.ellipse((-180, -140, 760, 660), fill=theme["glow"])
     g.ellipse((580, 120, 1500, 860), fill=theme["glow"])
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=110))
-    canvas = Image.alpha_composite(base, glow)
+    canvas = Image.alpha_composite(base, glow.filter(ImageFilter.GaussianBlur(radius=110)))
 
     draw = ImageDraw.Draw(canvas)
     draw.rounded_rectangle((26, 26, w - 26, h - 26), radius=34, outline=theme["ring"], width=5)
 
-    title_font = _load_font(66)
-    tb = draw.textbbox((0, 0), action, font=title_font)
-    draw.text(((w - (tb[2] - tb[0])) // 2, 62), action, fill=(255, 255, 255, 255), font=title_font)
+    tf = _load_font(60)
+    tb = draw.textbbox((0, 0), title, font=tf)
+    draw.text(((w - (tb[2] - tb[0])) // 2, 48), title, fill=(255, 255, 255, 255), font=tf)
 
-    av_size = 240
-    actor_av = await _fetch_avatar(client, actor.id) if actor else None
-    target_av = await _fetch_avatar(client, target.id) if target else None
+    gc_lbl = _short_label(chat, "GC", 34)
+    gf = _load_font(32)
+    gb = draw.textbbox((0, 0), gc_lbl, font=gf)
+    draw.text(((w - (gb[2] - gb[0])) // 2, 122), gc_lbl, fill=theme["accent"], font=gf)
 
-    actor_label = _display_name(actor)
-    target_label = _display_name(target)
+    left_av = await _get_dp(client, left_entity.id) if left_entity else None
+    left_lbl = _short_label(left_entity, "Admin", 20)
 
-    _paste_avatar(canvas, actor_av, 270, 325, av_size, (255, 255, 255, 230), theme["accent"], label=actor_label)
-    _paste_avatar(canvas, target_av, 1010, 325, av_size, theme["ring"], theme["ring"], label=target_label)
+    if right_entity is not None:
+        right_av = await _get_dp(client, right_entity.id)
+        right_lbl = _short_label(right_entity, "User", 20)
+        _paste_dp(canvas, left_av, 270, 345, 220, (255, 255, 255, 230), left_entity, left_lbl)
+        _paste_dp(canvas, right_av, 1010, 345, 220, theme["ring"], right_entity, right_lbl)
 
-    draw = ImageDraw.Draw(canvas)
-    arrow_font = _load_font(74)
-    ab = draw.textbbox((0, 0), "->", font=arrow_font)
-    draw.text(((w - (ab[2] - ab[0])) // 2, 280), "->", fill=theme["accent"], font=arrow_font)
+        draw = ImageDraw.Draw(canvas)
+        af = _load_font(72)
+        ab = draw.textbbox((0, 0), "->", font=af)
+        draw.text(((w - (ab[2] - ab[0])) // 2, 305), "->", fill=theme["accent"], font=af)
 
-    actor_name, actor_font = _fit_text(draw, actor_label, max_width=460, max_size=42, min_size=22)
-    target_name, target_font = _fit_text(draw, target_label, max_width=460, max_size=42, min_size=22)
+        nf = _load_font(38)
+        lb = draw.textbbox((0, 0), left_lbl, font=nf)
+        rb = draw.textbbox((0, 0), right_lbl, font=nf)
+        draw.text((270 - (lb[2] - lb[0]) // 2, 482), left_lbl, fill=(255, 255, 255, 255), font=nf)
+        draw.text((1010 - (rb[2] - rb[0]) // 2, 482), right_lbl, fill=theme["accent"], font=nf)
+    else:
+        _paste_dp(canvas, left_av, 640, 345, 230, theme["ring"], left_entity, left_lbl)
+        draw = ImageDraw.Draw(canvas)
+        nf = _load_font(42)
+        lb = draw.textbbox((0, 0), left_lbl, font=nf)
+        draw.text((640 - (lb[2] - lb[0]) // 2, 486), left_lbl, fill=(255, 255, 255, 255), font=nf)
 
-    nb1 = draw.textbbox((0, 0), actor_name, font=actor_font)
-    draw.text((270 - (nb1[2] - nb1[0]) // 2, 472), actor_name, fill=(255, 255, 255, 255), font=actor_font)
+    ff = _load_font(28)
+    fb = draw.textbbox((0, 0), "GEMINI MUSIC • MODERATION", font=ff)
+    draw.text(((w - (fb[2] - fb[0])) // 2, 628), "GEMINI MUSIC • MODERATION", fill=theme["accent"], font=ff)
 
-    nb2 = draw.textbbox((0, 0), target_name, font=target_font)
-    draw.text((1010 - (nb2[2] - nb2[0]) // 2, 472), target_name, fill=theme["accent"], font=target_font)
-
-    footer_font = _load_font(30)
-    fb = draw.textbbox((0, 0), "GEMINI MUSIC • MODERATION", font=footer_font)
-    draw.text(((w - (fb[2] - fb[0])) // 2, 622), "GEMINI MUSIC • MODERATION", fill=theme["accent"], font=footer_font)
-
-    out = io.BytesIO()
-    out.name = f"{action.lower()}.png"
-    canvas.convert("RGB").save(out, format="PNG", optimize=True)
-    out.seek(0)
-    return out
+    bio = io.BytesIO()
+    bio.name = "mod_card.png"
+    canvas.convert("RGB").save(bio, format="PNG", optimize=True)
+    bio.seek(0)
+    return bio
 
 
-def _build_caption(chat, action: str, actor, target, extra_line: str = "") -> str:
-    chat_title = html.escape(getattr(chat, "title", None) or "Group")
-    chat_user = html.escape(_format_username(chat) if getattr(chat, "username", None) else "Private GC")
-    actor_tag = _user_tag(actor)
-    actor_user = html.escape(_format_username(actor))
-    target_tag = _user_tag(target)
-    target_user = html.escape(_format_username(target))
-
+def _caption(title: str, chat, admin, target=None, extra: str = "") -> str:
     lines = [
-        f"✦ <b>{html.escape(action)}</b> ✦",
-        f"• <b>GC :</b> {chat_title} (<code>{chat_user}</code>)",
-        f"• <b>Admin :</b> {actor_tag} ({actor_user})",
-        f"• <b>User :</b> {target_tag} ({target_user})",
-        f"• <b>ID :</b> <code>{target.id}</code>",
+        f"<b>✦ {html.escape(title)} ✦</b>",
+        f"• <b>GC :</b> {html.escape(_entity_name(chat, 'GC'))}",
     ]
-    if extra_line:
-        lines.append(extra_line)
+    if admin is not None:
+        lines.append(f"• <b>Admin :</b> {_name_tag(admin)}")
+    if target is not None:
+        lines.append(f"• <b>User :</b> {_name_tag(target)}")
+        lines.append(f"• <b>ID :</b> <code>{target.id}</code>")
+    if extra:
+        lines.append(extra)
     return "<blockquote>" + "\n".join(lines) + "</blockquote>"
 
 
-async def _is_admin(client, chat_id: int, user_id: int) -> bool:
-    try:
-        member = await client.get_chat_member(chat_id, user_id)
-        return member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
-    except Exception:
-        return False
-
-
-async def _resolve_target(client, message: Message):
-    if message.reply_to_message and message.reply_to_message.from_user:
-        return message.reply_to_message.from_user
-    if len(message.command) > 1:
-        raw = message.command[1].lstrip("@")
-        try:
-            return await client.get_users(int(raw) if raw.isdigit() else raw)
-        except Exception:
-            return None
+def _warn_kb(chat_id: int, user_id: int, count: int):
+    if count >= 3:
+        return InlineKeyboardMarkup(
+            [[InlineKeyboardButton("Unban", callback_data=f"mod_unban:{chat_id}:{user_id}")]]
+        )
+    if count > 0:
+        return InlineKeyboardMarkup(
+            [[InlineKeyboardButton("Remove Warn", callback_data=f"mod_remwarn:{chat_id}:{user_id}")]]
+        )
     return None
 
 
-async def _send_mod_card(client, chat_id: int, action: str, actor, target, text_html: str):
-    try:
-        card = await _build_mod_card(client, action, actor, target)
-        await client.send_photo(
-            chat_id,
-            photo=card,
-            caption=text_html,
-            parse_mode=ParseMode.HTML,
-            reply_markup=_add_me_keyboard(),
-        )
-    except Exception:
-        await client.send_message(
-            chat_id,
-            text_html,
-            parse_mode=ParseMode.HTML,
-            reply_markup=_add_me_keyboard(),
-        )
-
-
-@app.on_message(filters.command(["ban", "dban"], prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
+@app.on_message(filters.command("ban", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
 async def ban_cmd(client, message: Message):
     if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
         return
     target = await _resolve_target(client, message)
     if not target:
-        return await message.reply_text("Reply to a user or provide @username / ID.")
-    is_dban = message.command[0].lower() == "dban"
-    if is_dban and message.reply_to_message:
-        try:
-            await message.reply_to_message.delete()
-        except Exception:
-            pass
-    try:
-        action = "DBANNED" if is_dban else "BANNED"
-        _should_skip_duplicate(message.chat.id, target.id, action, window=2.0)
-        _RECENT_MOD_EVENTS[(message.chat.id, target.id, action)] = time.monotonic()
-        await client.ban_chat_member(message.chat.id, target.id)
-        caption = _build_caption(message.chat, action, message.from_user, target)
-        await _send_mod_card(client, message.chat.id, action, message.from_user, target, caption)
-    except Exception as e:
-        await message.reply_text(f"Failed: {e}")
+        return await message.reply_text("Reply to a user or give @username / ID.")
+    await client.ban_chat_member(message.chat.id, target.id)
+    card = await _build_card(client, "BANNED", message.chat, message.from_user, target)
+    kb = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("Unban", callback_data=f"mod_unban:{message.chat.id}:{target.id}")]]
+    )
+    await client.send_photo(message.chat.id, card, caption=_caption("BANNED", message.chat, message.from_user, target), parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
 @app.on_message(filters.command("unban", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
@@ -389,125 +316,168 @@ async def unban_cmd(client, message: Message):
         return
     target = await _resolve_target(client, message)
     if not target:
-        return await message.reply_text("Reply to a user or provide @username / ID.")
-    try:
-        _RECENT_MOD_EVENTS[(message.chat.id, target.id, "UNBANNED")] = time.monotonic()
-        await client.unban_chat_member(message.chat.id, target.id)
-        caption = _build_caption(message.chat, "UNBANNED", message.from_user, target)
-        await _send_mod_card(client, message.chat.id, "UNBANNED", message.from_user, target, caption)
-    except Exception as e:
-        await message.reply_text(f"Failed: {e}")
+        return await message.reply_text("Reply to a user or give @username / ID.")
+    await client.unban_chat_member(message.chat.id, target.id)
+    WARNS[(message.chat.id, target.id)] = 0
+    card = await _build_card(client, "UNBANNED", message.chat, message.from_user, target)
+    await client.send_photo(message.chat.id, card, caption=_caption("UNBANNED", message.chat, message.from_user, target), parse_mode=ParseMode.HTML)
 
 
-@app.on_message(filters.command("kick", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
-async def kick_cmd(client, message: Message):
+@app.on_callback_query(filters.regex(r"^mod_unban:(-?\d+):(\d+)$"))
+async def mod_unban_cb(client, cq: CallbackQuery):
+    chat_id, user_id = int(cq.matches[0].group(1)), int(cq.matches[0].group(2))
+    if not cq.from_user or not await _is_admin(client, chat_id, cq.from_user.id):
+        return await cq.answer("Sirf admin unban kar sakta hai.", show_alert=True)
+    await client.unban_chat_member(chat_id, user_id)
+    WARNS[(chat_id, user_id)] = 0
+    target = await client.get_users(user_id)
+    await cq.answer("Unbanned!", show_alert=False)
+    card = await _build_card(client, "UNBANNED", cq.message.chat, cq.from_user, target)
+    await client.send_photo(chat_id, card, caption=_caption("UNBANNED", cq.message.chat, cq.from_user, target), parse_mode=ParseMode.HTML)
+
+
+@app.on_message(filters.command("mute", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
+async def mute_cmd(client, message: Message):
     if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
         return
     target = await _resolve_target(client, message)
     if not target:
-        return await message.reply_text("Reply to a user or provide @username / ID.")
-    try:
-        _RECENT_MOD_EVENTS[(message.chat.id, target.id, "KICKED")] = time.monotonic()
+        return await message.reply_text("Reply to a user or give @username / ID.")
+    await client.restrict_chat_member(message.chat.id, target.id, ChatPermissions())
+    card = await _build_card(client, "MUTED", message.chat, message.from_user, target)
+    kb = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("Unmute", callback_data=f"mod_unmute:{message.chat.id}:{target.id}")]]
+    )
+    await client.send_photo(message.chat.id, card, caption=_caption("MUTED", message.chat, message.from_user, target), parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+@app.on_message(filters.command("unmute", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
+async def unmute_cmd(client, message: Message):
+    if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
+        return
+    target = await _resolve_target(client, message)
+    if not target:
+        return await message.reply_text("Reply to a user or give @username / ID.")
+    perms = ChatPermissions(can_send_messages=True, can_send_media_messages=True, can_send_other_messages=True)
+    await client.restrict_chat_member(message.chat.id, target.id, perms)
+    card = await _build_card(client, "UNMUTED", message.chat, message.from_user, target)
+    await client.send_photo(message.chat.id, card, caption=_caption("UNMUTED", message.chat, message.from_user, target), parse_mode=ParseMode.HTML)
+
+
+@app.on_callback_query(filters.regex(r"^mod_unmute:(-?\d+):(\d+)$"))
+async def mod_unmute_cb(client, cq: CallbackQuery):
+    chat_id, user_id = int(cq.matches[0].group(1)), int(cq.matches[0].group(2))
+    if not cq.from_user or not await _is_admin(client, chat_id, cq.from_user.id):
+        return await cq.answer("Sirf admin unmute kar sakta hai.", show_alert=True)
+    perms = ChatPermissions(can_send_messages=True, can_send_media_messages=True, can_send_other_messages=True)
+    await client.restrict_chat_member(chat_id, user_id, perms)
+    target = await client.get_users(user_id)
+    await cq.answer("Unmuted!", show_alert=False)
+    card = await _build_card(client, "UNMUTED", cq.message.chat, cq.from_user, target)
+    await client.send_photo(chat_id, card, caption=_caption("UNMUTED", cq.message.chat, cq.from_user, target), parse_mode=ParseMode.HTML)
+
+
+@app.on_message(filters.command(["warn", "resetwarns"], prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
+async def warn_cmd(client, message: Message):
+    if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
+        return
+    target = await _resolve_target(client, message)
+    if not target:
+        return await message.reply_text("Reply to a user or give @username / ID.")
+    key = (message.chat.id, target.id)
+    if message.command[0].lower() == "resetwarns":
+        WARNS[key] = 0
+        card = await _build_card(client, "WARNS RESET", message.chat, message.from_user, target)
+        return await client.send_photo(message.chat.id, card, caption=_caption("WARNS RESET", message.chat, message.from_user, target, "• <b>Count :</b> <code>0/3</code>"), parse_mode=ParseMode.HTML)
+
+    count = WARNS.get(key, 0) + 1
+    if count >= 3:
+        WARNS[key] = 0
         await client.ban_chat_member(message.chat.id, target.id)
-        await client.unban_chat_member(message.chat.id, target.id)
-        caption = _build_caption(message.chat, "KICKED", message.from_user, target)
-        await _send_mod_card(client, message.chat.id, "KICKED", message.from_user, target, caption)
-    except Exception as e:
-        await message.reply_text(f"Failed: {e}")
+        title = "WARN 3/3 BAN"
+    else:
+        WARNS[key] = count
+        title = f"WARN {count}/3"
+
+    card = await _build_card(client, title, message.chat, message.from_user, target)
+    kb = _warn_kb(message.chat.id, target.id, count)
+    await client.send_photo(message.chat.id, card, caption=_caption(title, message.chat, message.from_user, target, f"• <b>Count :</b> <code>{count}/3</code>"), parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
-@app.on_message(filters.command("kickme", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
-async def kickme_cmd(client, message: Message):
-    user = message.from_user
-    if not user:
-        return
-    try:
-        _RECENT_MOD_EVENTS[(message.chat.id, user.id, "KICKME")] = time.monotonic()
-        await client.ban_chat_member(message.chat.id, user.id)
-        await client.unban_chat_member(message.chat.id, user.id)
-        caption = _build_caption(message.chat, "KICKME", user, user)
-        await _send_mod_card(client, message.chat.id, "KICKME", user, user, caption)
-    except Exception as e:
-        await message.reply_text(f"Failed: {e}")
+@app.on_callback_query(filters.regex(r"^mod_remwarn:(-?\d+):(\d+)$"))
+async def mod_remwarn_cb(client, cq: CallbackQuery):
+    chat_id, user_id = int(cq.matches[0].group(1)), int(cq.matches[0].group(2))
+    if not cq.from_user or not await _is_admin(client, chat_id, cq.from_user.id):
+        return await cq.answer("Sirf admin warn remove kar sakta hai.", show_alert=True)
+    key = (chat_id, user_id)
+    new_count = max(0, WARNS.get(key, 0) - 1)
+    WARNS[key] = new_count
+    target = await client.get_users(user_id)
+    title = f"WARN REMOVED ({new_count}/3)"
+    await cq.answer(f"Warn removed! Ab {new_count}/3", show_alert=False)
+    card = await _build_card(client, title, cq.message.chat, cq.from_user, target)
+    kb = _warn_kb(chat_id, user_id, new_count)
+    await client.send_photo(chat_id, card, caption=_caption(title, cq.message.chat, cq.from_user, target, f"• <b>Count :</b> <code>{new_count}/3</code>"), parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
-@app.on_message(filters.command("promote", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
-async def promote_cmd(client, message: Message):
+@app.on_message(filters.command("antiforward", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
+async def antiforward_toggle(client, message: Message):
     if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
         return
-    target = await _resolve_target(client, message)
-    if not target:
-        return await message.reply_text("Reply to a user or provide @username / ID.")
-    title = " ".join(message.command[2:]).strip() if len(message.command) > 2 else "Admin"
+    state = not ANTI_FORWARD.get(message.chat.id, False)
+    ANTI_FORWARD[message.chat.id] = state
+    await message.reply_text(f"Anti-Forward {'ON' if state else 'OFF'}.")
+
+
+@app.on_message(filters.forwarded & filters.group & ~BANNED_USERS)
+async def antiforward_guard(client, message: Message):
+    if not ANTI_FORWARD.get(message.chat.id) or not message.from_user:
+        return
+    if await _is_admin(client, message.chat.id, message.from_user.id):
+        return
     try:
-        _RECENT_MOD_EVENTS[(message.chat.id, target.id, "PROMOTED")] = time.monotonic()
-        me = await client.get_chat_member(message.chat.id, (await client.get_me()).id)
-        privs = me.privileges
-        await client.promote_chat_member(message.chat.id, target.id, privileges=privs)
-        if title:
-            try:
-                await client.set_administrator_title(message.chat.id, target.id, title[:16])
-            except Exception:
-                pass
-        extra = f"• <b>Title :</b> {html.escape(title[:16])}"
-        caption = _build_caption(message.chat, "PROMOTED", message.from_user, target, extra_line=extra)
-        await _send_mod_card(client, message.chat.id, "PROMOTED", message.from_user, target, caption)
-    except Exception as e:
-        await message.reply_text(f"Failed: {e}")
+        await message.delete()
+    except Exception:
+        pass
+    card = await _build_card(client, "ANTI-FORWARD", message.chat, message.from_user)
+    await client.send_photo(message.chat.id, card, caption=_caption("ANTI-FORWARD", message.chat, None, message.from_user), parse_mode=ParseMode.HTML)
 
 
-@app.on_message(filters.command("demote", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
-async def demote_cmd(client, message: Message):
+@app.on_message(filters.command(["pin", "unpin"], prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
+async def pin_no_card(client, message: Message):
     if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
         return
-    target = await _resolve_target(client, message)
-    if not target:
-        return await message.reply_text("Reply to a user or provide @username / ID.")
-    try:
-        _RECENT_MOD_EVENTS[(message.chat.id, target.id, "DEMOTED")] = time.monotonic()
-        await client.promote_chat_member(message.chat.id, target.id, privileges=ChatPermissions())
-        caption = _build_caption(message.chat, "DEMOTED", message.from_user, target)
-        await _send_mod_card(client, message.chat.id, "DEMOTED", message.from_user, target, caption)
-    except Exception as e:
-        await message.reply_text(f"Failed: {e}")
+    if not message.reply_to_message:
+        return await message.reply_text("Reply to a message.")
+    if message.command[0].lower() == "pin":
+        await message.reply_to_message.pin(disable_notification=True)
+        await message.reply_text("Pinned.")
+    else:
+        await message.reply_to_message.unpin()
+        await message.reply_text("Unpinned.")
 
 
 @app.on_chat_member_updated(filters.group & ~BANNED_USERS)
-async def manual_moderation_watcher(client, update: ChatMemberUpdated):
+async def join_leave_watcher(client, update: ChatMemberUpdated):
     chat = update.chat
-    actor = update.from_user
-    old_m = update.old_chat_member
-    new_m = update.new_chat_member
-
-    if not chat or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+    old_m, new_m = update.old_chat_member, update.new_chat_member
+    if not chat or chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP) or not new_m or not new_m.user:
         return
-    if not new_m or not new_m.user:
-        return
-
-    target = new_m.user
-    old_status = getattr(old_m, "status", None)
-    new_status = getattr(new_m, "status", None)
-    if old_status == new_status:
+    user = new_m.user
+    old_s = getattr(old_m, "status", None)
+    new_s = getattr(new_m, "status", None)
+    if old_s == new_s:
         return
 
-    action = None
-    if new_status == ChatMemberStatus.BANNED:
-        action = "BANNED"
-    elif old_status == ChatMemberStatus.BANNED and new_status == ChatMemberStatus.LEFT:
-        action = "UNBANNED"
-    elif (
-        old_status in (ChatMemberStatus.MEMBER, ChatMemberStatus.RESTRICTED, ChatMemberStatus.ADMINISTRATOR)
-        and new_status == ChatMemberStatus.LEFT
+    if old_s in (None, ChatMemberStatus.LEFT, ChatMemberStatus.BANNED) and new_s in (
+        ChatMemberStatus.MEMBER,
+        ChatMemberStatus.RESTRICTED,
     ):
-        action = "KICKED"
-    elif old_status != ChatMemberStatus.ADMINISTRATOR and new_status == ChatMemberStatus.ADMINISTRATOR:
-        action = "PROMOTED"
-    elif old_status == ChatMemberStatus.ADMINISTRATOR and new_status != ChatMemberStatus.ADMINISTRATOR:
-        action = "DEMOTED"
-
-    if not action or _should_skip_duplicate(chat.id, target.id, action):
+        title = "JOIN GC"
+    elif old_s in (ChatMemberStatus.MEMBER, ChatMemberStatus.RESTRICTED) and new_s == ChatMemberStatus.LEFT:
+        title = "LEAVE GC"
+    else:
         return
 
-    effective_actor = actor or target
-    caption = _build_caption(chat, action, effective_actor, target)
-    await _send_mod_card(client, chat.id, action, effective_actor, target, caption)
+    card = await _build_card(client, title, chat, user)
+    await client.send_photo(chat.id, card, caption=_caption(title, chat, None, user), parse_mode=ParseMode.HTML)
