@@ -8,10 +8,15 @@ import unicodedata
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from pyrogram import filters
 from pyrogram.enums import ChatMemberStatus, ChatType, ParseMode
-from pyrogram.types import ChatPrivileges, Message
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from VanshikaMusic import app
 from config import BANNED_USERS
+
+try:
+    from pyrogram.types import ChatPrivileges as AdminRightsClass
+except Exception:
+    from pyrogram.types import ChatAdministratorRights as AdminRightsClass
 
 FONT_CANDIDATES = [
     "assets/font.ttf",
@@ -49,6 +54,20 @@ def _draw_star(draw: ImageDraw.ImageDraw, cx: int, cy: int, outer_r: int, fill):
         r = outer_r if i % 2 == 0 else inner_r
         pts.append((cx + math.cos(angle) * r, cy + math.sin(angle) * r))
     draw.polygon(pts, fill=fill)
+
+
+def _add_me_keyboard() -> InlineKeyboardMarkup:
+    bot_username = getattr(app, "username", None) or "GeminiMusicsbot"
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    text="Add Me",
+                    url=f"https://t.me/{bot_username}?startgroup=true",
+                )
+            ]
+        ]
+    )
 
 
 async def _is_admin(client, chat_id: int, user_id: int) -> bool:
@@ -122,10 +141,14 @@ async def _fetch_avatar(client, user) -> Image.Image | None:
     return None
 
 
-def _paste_ring_avatar(canvas: Image.Image, avatar: Image.Image | None, cx: int, cy: int, size: int, ring_rgba):
+def _paste_ring_avatar(
+    canvas: Image.Image, avatar: Image.Image | None, cx: int, cy: int, size: int, ring_rgba
+):
     if avatar is None:
         avatar = Image.new("RGBA", (size, size), (32, 38, 72, 255))
-        _draw_star(ImageDraw.Draw(avatar), size // 2, size // 2, size // 4, (180, 210, 255, 255))
+        _draw_star(
+            ImageDraw.Draw(avatar), size // 2, size // 2, size // 4, (180, 210, 255, 255)
+        )
     else:
         avatar = avatar.resize((size, size), Image.Resampling.LANCZOS)
 
@@ -134,7 +157,9 @@ def _paste_ring_avatar(canvas: Image.Image, avatar: Image.Image | None, cx: int,
 
     pad = 16
     ring = Image.new("RGBA", (size + pad * 2, size + pad * 2), (0, 0, 0, 0))
-    ImageDraw.Draw(ring).ellipse((0, 0, size + pad * 2, size + pad * 2), outline=ring_rgba, width=12)
+    ImageDraw.Draw(ring).ellipse(
+        (0, 0, size + pad * 2, size + pad * 2), outline=ring_rgba, width=12
+    )
     ring = ring.filter(ImageFilter.GaussianBlur(radius=3))
 
     x, y = cx - size // 2, cy - size // 2
@@ -142,7 +167,9 @@ def _paste_ring_avatar(canvas: Image.Image, avatar: Image.Image | None, cx: int,
     canvas.paste(avatar, (x, y), mask)
 
 
-async def _make_action_thumbnail(client, action: str, actor, target, chat_title: str) -> io.BytesIO:
+async def _make_action_thumbnail(
+    client, action: str, actor, target, chat_title: str
+) -> io.BytesIO:
     w, h = 1280, 720
     base = Image.new("RGBA", (w, h), (9, 12, 28, 255))
     glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -218,10 +245,13 @@ async def _make_action_thumbnail(client, action: str, actor, target, chat_title:
 async def _send_action_card(client, message: Message, action: str, target, reason: str = ""):
     actor = message.from_user
     chat_title = message.chat.title or "this group"
+    keyboard = _add_me_keyboard()
 
     actor_name = html.escape((getattr(actor, "first_name", None) or "Admin").strip())
     target_name = html.escape((getattr(target, "first_name", None) or "User").strip())
-    actor_mention = f'<a href="tg://user?id={actor.id}">{actor_name}</a>' if actor else actor_name
+    actor_mention = (
+        f'<a href="tg://user?id={actor.id}">{actor_name}</a>' if actor else actor_name
+    )
     target_mention = f'<a href="tg://user?id={target.id}">{target_name}</a>'
     actor_user = f"@{actor.username}" if getattr(actor, "username", None) else "None"
     target_user = f"@{target.username}" if getattr(target, "username", None) else "None"
@@ -241,10 +271,36 @@ async def _send_action_card(client, message: Message, action: str, target, reaso
     try:
         thumb = await _make_action_thumbnail(client, action, actor, target, chat_title)
         await client.send_photo(
-            message.chat.id, photo=thumb, caption=caption, parse_mode=ParseMode.HTML
+            message.chat.id,
+            photo=thumb,
+            caption=caption,
+            parse_mode=ParseMode.HTML,
+            reply_markup=keyboard,
         )
     except Exception:
-        await message.reply_text(caption, parse_mode=ParseMode.HTML)
+        await message.reply_text(
+            caption, parse_mode=ParseMode.HTML, reply_markup=keyboard
+        )
+
+
+def _build_privileges(promote: bool):
+    if promote:
+        return AdminRightsClass(
+            can_manage_chat=True,
+            can_delete_messages=True,
+            can_invite_users=True,
+            can_pin_messages=True,
+            can_manage_video_chats=True,
+        )
+    return AdminRightsClass(
+        can_manage_chat=False,
+        can_delete_messages=False,
+        can_restrict_members=False,
+        can_promote_members=False,
+        can_invite_users=False,
+        can_pin_messages=False,
+        can_manage_video_chats=False,
+    )
 
 
 @app.on_message(filters.command(["ban", "dban"], prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
@@ -252,11 +308,13 @@ async def ban_cmd(client, message: Message):
     if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
         return
     if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
-        return await message.reply_text("Only admins can ban users.")
+        return await message.reply_text("Only admins can ban users.", reply_markup=_add_me_keyboard())
 
     target = await _resolve_target(client, message)
     if not target:
-        return await message.reply_text("Reply to a user or give @username / user ID.")
+        return await message.reply_text(
+            "Reply to a user or give @username / user ID.", reply_markup=_add_me_keyboard()
+        )
 
     reason = _extract_reason(message)
     action = "DBAN" if message.command == "dban" else "BAN"
@@ -270,7 +328,9 @@ async def ban_cmd(client, message: Message):
                 pass
         await _send_action_card(client, message, action, target, reason)
     except Exception as e:
-        await message.reply_text(f"Ban failed: {html.escape(str(e))}")
+        await message.reply_text(
+            f"Ban failed: {html.escape(str(e))}", reply_markup=_add_me_keyboard()
+        )
 
 
 @app.on_message(filters.command(["unban"], prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
@@ -278,17 +338,21 @@ async def unban_cmd(client, message: Message):
     if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
         return
     if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
-        return await message.reply_text("Only admins can unban users.")
+        return await message.reply_text("Only admins can unban users.", reply_markup=_add_me_keyboard())
 
     target = await _resolve_target(client, message)
     if not target:
-        return await message.reply_text("Reply to a user or give @username / user ID.")
+        return await message.reply_text(
+            "Reply to a user or give @username / user ID.", reply_markup=_add_me_keyboard()
+        )
 
     try:
         await client.unban_chat_member(message.chat.id, target.id)
         await _send_action_card(client, message, "UNBAN", target)
     except Exception as e:
-        await message.reply_text(f"Unban failed: {html.escape(str(e))}")
+        await message.reply_text(
+            f"Unban failed: {html.escape(str(e))}", reply_markup=_add_me_keyboard()
+        )
 
 
 @app.on_message(filters.command(["promote"], prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
@@ -296,24 +360,26 @@ async def promote_cmd(client, message: Message):
     if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
         return
     if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
-        return await message.reply_text("Only admins can promote users.")
+        return await message.reply_text(
+            "Only admins can promote users.", reply_markup=_add_me_keyboard()
+        )
 
     target = await _resolve_target(client, message)
     if not target:
-        return await message.reply_text("Reply to a user or give @username / user ID.")
+        return await message.reply_text(
+            "Reply to a user or give @username / user ID.", reply_markup=_add_me_keyboard()
+        )
 
     try:
-        privileges = ChatPrivileges(
-            can_manage_chat=True,
-            can_delete_messages=True,
-            can_invite_users=True,
-            can_pin_messages=True,
-            can_manage_video_chats=True,
+        privileges = _build_privileges(True)
+        await client.promote_chat_member(
+            message.chat.id, target.id, privileges=privileges
         )
-        await client.promote_chat_member(message.chat.id, target.id, privileges=privileges)
         await _send_action_card(client, message, "PROMOTE", target)
     except Exception as e:
-        await message.reply_text(f"Promote failed: {html.escape(str(e))}")
+        await message.reply_text(
+            f"Promote failed: {html.escape(str(e))}", reply_markup=_add_me_keyboard()
+        )
 
 
 @app.on_message(filters.command(["demote"], prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
@@ -321,23 +387,21 @@ async def demote_cmd(client, message: Message):
     if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
         return
     if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
-        return await message.reply_text("Only admins can demote users.")
+        return await message.reply_text(
+            "Only admins can demote users.", reply_markup=_add_me_keyboard()
+        )
 
     target = await _resolve_target(client, message)
     if not target:
-        return await message.reply_text("Reply to a user or give @username / user ID.")
+        return await message.reply_text(
+            "Reply to a user or give @username / user ID.", reply_markup=_add_me_keyboard()
+        )
 
     try:
-        empty = ChatPrivileges(
-            can_manage_chat=False,
-            can_delete_messages=False,
-            can_restrict_members=False,
-            can_promote_members=False,
-            can_invite_users=False,
-            can_pin_messages=False,
-            can_manage_video_chats=False,
-        )
+        empty = _build_privileges(False)
         await client.promote_chat_member(message.chat.id, target.id, privileges=empty)
         await _send_action_card(client, message, "DEMOTE", target)
     except Exception as e:
-        await message.reply_text(f"Demote failed: {html.escape(str(e))}")
+        await message.reply_text(
+            f"Demote failed: {html.escape(str(e))}", reply_markup=_add_me_keyboard()
+        )
