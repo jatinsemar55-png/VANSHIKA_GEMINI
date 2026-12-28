@@ -3,6 +3,7 @@ import inspect
 import io
 import os
 import re
+import time
 import unicodedata
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from pyrogram import filters
@@ -11,10 +12,10 @@ from pyrogram.types import (
     ChatMemberUpdated,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    Message,
 )
 
 from VanshikaMusic import app
-from config import BANNED_USERS
 
 FONT_CANDIDATES = [
     "assets/font.ttf",
@@ -43,6 +44,17 @@ AVATAR_BG_COLORS = [
 ]
 
 _BOT_USERNAME_CACHE: str | None = None
+_RECENT_WELCOMES: dict[tuple[int, int], float] = {}
+
+
+def _seen_welcome(chat_id: int, user_id: int, ttl: float = 12.0) -> bool:
+    now = time.monotonic()
+    key = (chat_id, user_id)
+    last = _RECENT_WELCOMES.get(key, 0.0)
+    if now - last < ttl:
+        return True
+    _RECENT_WELCOMES[key] = now
+    return False
 
 
 def _load_font(size: int):
@@ -201,16 +213,18 @@ async def _build_welcome_card(client, chat, user) -> io.BytesIO:
     return bio
 
 
-async def _add_me_kb(client):
+async def _add_me_kb(client) -> InlineKeyboardMarkup:
     global _BOT_USERNAME_CACHE
     if not _BOT_USERNAME_CACHE:
-        me = getattr(client, "me", None) or await client.get_me()
-        _BOT_USERNAME_CACHE = getattr(me, "username", None)
-    if not _BOT_USERNAME_CACHE:
-        return None
-    return InlineKeyboardMarkup(
-        [[InlineKeyboardButton("✦ ᴀᴅᴅ ᴍᴇ ✦", url=f"https://t.me/{_BOT_USERNAME_CACHE}?startgroup=true")]]
-    )
+        try:
+            me = getattr(client, "me", None) or await client.get_me()
+            _BOT_USERNAME_CACHE = getattr(me, "username", None)
+        except Exception:
+            _BOT_USERNAME_CACHE = None
+
+    username = (_BOT_USERNAME_CACHE or "GeminiMusicsbot").lstrip("@")
+    url = f"https://t.me/{username}?startgroup=true"
+    return InlineKeyboardMarkup([[InlineKeyboardButton("✦ ᴀᴅᴅ ᴍᴇ ✦", url=url)]])
 
 
 def _caption(chat, user) -> str:
@@ -229,7 +243,23 @@ def _caption(chat, user) -> str:
     return "<blockquote>" + "\n".join(lines) + "</blockquote>"
 
 
-@app.on_chat_member_updated(filters.group & ~BANNED_USERS)
+async def _send_welcome(client, chat, user):
+    if not user or getattr(user, "id", None) is None:
+        return
+    if _seen_welcome(chat.id, user.id):
+        return
+    card = await _build_welcome_card(client, chat, user)
+    kb = await _add_me_kb(client)
+    await client.send_photo(
+        chat.id,
+        card,
+        caption=_caption(chat, user),
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+    )
+
+
+@app.on_chat_member_updated(filters.group, group=1)
 async def welcome_watcher(client, update: ChatMemberUpdated):
     try:
         chat = update.chat
@@ -249,15 +279,16 @@ async def welcome_watcher(client, update: ChatMemberUpdated):
         if not joined:
             return
 
-        user = new_m.user
-        card = await _build_welcome_card(client, chat, user)
-        kb = await _add_me_kb(client)
-        await client.send_photo(
-            chat.id,
-            card,
-            caption=_caption(chat, user),
-            parse_mode=ParseMode.HTML,
-            reply_markup=kb,
-        )
+        await _send_welcome(client, chat, new_m.user)
     except Exception as e:
         print(f"[welcome_watcher] error: {e}")
+
+
+@app.on_message(filters.new_chat_members & filters.group, group=1)
+async def welcome_new_members_fallback(client, message: Message):
+    try:
+        for user in message.new_chat_members or []:
+            await _send_welcome(client, message.chat, user)
+    except Exception as e:
+        print(f"[welcome_new_members_fallback] error: {e}")
+        
