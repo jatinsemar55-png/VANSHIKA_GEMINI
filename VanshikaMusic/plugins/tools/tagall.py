@@ -18,11 +18,11 @@ ACTIVE_TAGS: dict[int, bool] = {}
 SEEN_MEMBERS: dict[int, dict[int, tuple[str, bool]]] = {}
 
 TAG_TRIGGER_RE = re.compile(
-    r"^(?:[/.]?(?:tagall|all|mentionall|admins)|@all|alltag)(?:@\w+)?(?:\s+|$)",
+    r"^(?:[/.]?(?:tagall|all|mentionall|tag|admins|tagadmins)|@(?:all|tagall|mentionall)|alltag|tagall|mentionall)(?:@\w+)?(?:\s+|$)",
     re.IGNORECASE,
 )
 STOP_TRIGGER_RE = re.compile(
-    r"^[/.]?(?:cancel|stoptag|tagoff|stopall)(?:@\w+)?$",
+    r"^[/.]?(?:cancel|stoptag|tagoff|stopall|stop)(?:@\w+)?$",
     re.IGNORECASE,
 )
 
@@ -84,8 +84,6 @@ def _extract_tag_text(message: Message) -> str:
     if not raw:
         return ""
     cleaned = TAG_TRIGGER_RE.sub("", raw, count=1).strip()
-    if cleaned.lower().startswith("@all"):
-        cleaned = cleaned[4:].strip()
     return cleaned
 
 
@@ -181,7 +179,7 @@ async def tag_all_handler(client, message: Message):
         return await message.reply_text("Tagging already chal rahi hai. Rokne ke liye /stoptag bhejo.")
 
     raw_cmd = (message.text or message.caption or "").strip().lower()
-    admins_only = raw_cmd.startswith(("/admins", ".admins", "admins"))
+    admins_only = raw_cmd.startswith(("/admins", ".admins", "admins", "/tagadmins", ".tagadmins", "tagadmins"))
 
     custom_text = _extract_tag_text(message)
     if not custom_text and message.reply_to_message:
