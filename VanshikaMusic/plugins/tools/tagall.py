@@ -1,5 +1,6 @@
 import asyncio
 import html
+import re
 from pyrogram import filters
 from pyrogram.enums import ChatMemberStatus, ChatType, ParseMode
 from pyrogram.errors import FloodWait
@@ -16,8 +17,14 @@ except Exception:
 ACTIVE_TAGS: dict[int, bool] = {}
 SEEN_MEMBERS: dict[int, dict[int, tuple[str, bool]]] = {}
 
-TAG_COMMANDS = ["tagall", "all", "mentionall", "admins"]
-STOP_COMMANDS = ["cancel", "stoptag", "tagoff", "stopall"]
+TAG_TRIGGER_RE = re.compile(
+    r"^(?:[/.]?(?:tagall|all|mentionall|admins)|@all|alltag)(?:@\w+)?(?:\s+|$)",
+    re.IGNORECASE,
+)
+STOP_TRIGGER_RE = re.compile(
+    r"^[/.]?(?:cancel|stoptag|tagoff|stopall)(?:@\w+)?$",
+    re.IGNORECASE,
+)
 
 
 def _add_me_keyboard() -> InlineKeyboardMarkup:
@@ -35,13 +42,12 @@ def _add_me_keyboard() -> InlineKeyboardMarkup:
 
 
 def _user_display_name(user) -> str:
-    return (
-        " ".join(
-            p for p in [getattr(user, "first_name", ""), getattr(user, "last_name", "")] if p
-        ).strip()
-        or getattr(user, "username", "")
-        or str(user.id)
-    )
+    if not user:
+        return "User"
+    full = " ".join(
+        p for p in [getattr(user, "first_name", ""), getattr(user, "last_name", "")] if p
+    ).strip()
+    return full or getattr(user, "username", "") or str(user.id)
 
 
 def _record_user(chat_id: int, user):
@@ -51,7 +57,7 @@ def _record_user(chat_id: int, user):
     bucket[user.id] = (_user_display_name(user), bool(getattr(user, "is_bot", False)))
 
 
-@app.on_message(filters.group & ~BANNED_USERS, group=-1)
+@app.on_message(filters.group, group=-10)
 async def _track_group_members(client, message: Message):
     if message.chat:
         _record_user(message.chat.id, message.from_user)
@@ -70,26 +76,22 @@ async def _is_admin(client, chat_id: int, user_id: int) -> bool:
             ChatMemberStatus.OWNER,
         )
     except Exception:
-        return False
+        return True
 
 
 def _extract_tag_text(message: Message) -> str:
-    raw = message.text or message.caption or ""
-    parts = raw.split(None, 1)
-    if len(parts) < 2:
+    raw = (message.text or message.caption or "").strip()
+    if not raw:
         return ""
-    text = parts[1].strip()
-    lower = text.lower()
-    if lower.startswith("@all "):
-        return text[5:].strip()
-    if lower == "@all":
-        return ""
-    return text
+    cleaned = TAG_TRIGGER_RE.sub("", raw, count=1).strip()
+    if cleaned.lower().startswith("@all"):
+        cleaned = cleaned[4:].strip()
+    return cleaned
 
 
-def _mention_html(user_id: int, name: str, emoji: str = "🔵") -> str:
+def _mention_html(user_id: int, name: str) -> str:
     safe_name = html.escape(name or "User")
-    return f'{emoji} <a href="tg://user?id={user_id}">{safe_name}</a>'
+    return f'- <a href="tg://user?id={user_id}">{safe_name}</a>'
 
 
 async def _iter_members_safe(client, chat_id: int, filt):
@@ -129,14 +131,12 @@ async def _collect_members(client, chat_id: int, admins_only: bool = False):
         if admins_only and got_any:
             break
 
-    # Fallback 1: cached active group members
     if not admins_only:
         for uid, (name, is_bot) in SEEN_MEMBERS.get(chat_id, {}).items():
             if uid not in seen:
                 seen.add(uid)
                 members.append((uid, name, is_bot))
 
-    # Fallback 2: bot itself so list is never empty
     try:
         me = await client.get_me()
         if me and me.id not in seen:
@@ -148,40 +148,50 @@ async def _collect_members(client, chat_id: int, admins_only: bool = False):
     return members
 
 
-@app.on_message(
-    (filters.command(TAG_COMMANDS, prefixes=["/", "."]) | filters.regex(r"^@all(?:\s|$)"))
-    & filters.group
-    & ~BANNED_USERS
-)
-async def tag_all_handler(client, message: Message):
+def _is_tag_trigger(_, __, message: Message) -> bool:
+    if not message or message.chat is None:
+        return False
     if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-        return
+        return False
+    txt = (message.text or message.caption or "").strip()
+    return bool(TAG_TRIGGER_RE.match(txt))
+
+
+def _is_stop_trigger(_, __, message: Message) -> bool:
+    if not message or message.chat is None:
+        return False
+    if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        return False
+    txt = (message.text or message.caption or "").strip()
+    return bool(STOP_TRIGGER_RE.match(txt))
+
+
+@app.on_message(filters.create(_is_tag_trigger) & ~BANNED_USERS, group=0)
+async def tag_all_handler(client, message: Message):
     if not message.from_user:
         return
 
-    _record_user(message.chat.id, message.from_user)
+    chat_id = message.chat.id
+    _record_user(chat_id, message.from_user)
 
-    if not await _is_admin(client, message.chat.id, message.from_user.id):
+    if not await _is_admin(client, chat_id, message.from_user.id):
         return await message.reply_text("Sirf admins hi tagall chala sakte hain.")
 
-    chat_id = message.chat.id
     if ACTIVE_TAGS.get(chat_id):
         return await message.reply_text("Tagging already chal rahi hai. Rokne ke liye /stoptag bhejo.")
+
+    raw_cmd = (message.text or message.caption or "").strip().lower()
+    admins_only = raw_cmd.startswith(("/admins", ".admins", "admins"))
 
     custom_text = _extract_tag_text(message)
     if not custom_text and message.reply_to_message:
         custom_text = (message.reply_to_message.text or message.reply_to_message.caption or "").strip()
-
-    cmd_name = message.command[0].lower() if message.command else ""
-    admins_only = cmd_name == "admins"
 
     caller_name = _user_display_name(message.from_user)
     caller_mention = f'<a href="tg://user?id={message.from_user.id}">{html.escape(caller_name)}</a>'
     safe_msg = html.escape(custom_text) if custom_text else "All Tag"
 
     members = await _collect_members(client, chat_id, admins_only=admins_only)
-
-    # Always include caller at the top
     members = [m for m in members if m[0] != message.from_user.id]
     members.insert(0, (message.from_user.id, caller_name, False))
 
@@ -205,12 +215,12 @@ async def tag_all_handler(client, message: Message):
             lines = []
             for uid, name, is_bot in batch:
                 tag = " [BOT]" if is_bot else ""
-                lines.append(f"{_mention_html(uid, name, '🔵')}{tag}")
+                lines.append(f"{_mention_html(uid, name)}{tag}")
                 tagged_count += 1
 
             is_last_chunk = idx == total_chunks
             footer_line = (
-                f"\n\n✦ <b>Total Tagged :</b> <code>{tagged_count}</code> members"
+                f"\n\nTotal Tagged : <code>{tagged_count}</code> members"
                 if is_last_chunk
                 else ""
             )
@@ -218,10 +228,10 @@ async def tag_all_handler(client, message: Message):
 
             combined_body = (
                 f"<blockquote>"
-                f"🟢 <b>{caller_mention}</b>\n"
+                f"<b>Quote - {caller_mention}</b>\n"
                 f"<i>“{safe_msg}”</i>"
                 f"</blockquote>\n\n"
-                f"🔵 <b>ALL TAG</b> <code>({idx}/{total_chunks})</code>\n"
+                f"<b>All Tag</b> <code>({idx}/{total_chunks})</code>\n"
                 + "\n".join(lines)
                 + footer_line
             )
@@ -242,14 +252,28 @@ async def tag_all_handler(client, message: Message):
                     reply_markup=reply_kb,
                 )
             except Exception:
-                pass
+                plain_body = (
+                    f"Quote - {caller_mention}: <i>“{safe_msg}”</i>\n\n"
+                    f"All Tag <code>({idx}/{total_chunks})</code>\n"
+                    + "\n".join(lines)
+                    + footer_line
+                )
+                try:
+                    await message.reply_text(
+                        plain_body,
+                        parse_mode=ParseMode.HTML,
+                        disable_web_page_preview=True,
+                        reply_markup=reply_kb,
+                    )
+                except Exception:
+                    pass
 
             await asyncio.sleep(1.5)
     finally:
         ACTIVE_TAGS[chat_id] = False
 
 
-@app.on_message(filters.command(STOP_COMMANDS, prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
+@app.on_message(filters.create(_is_stop_trigger) & ~BANNED_USERS, group=0)
 async def stop_tag_handler(client, message: Message):
     if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
         return
