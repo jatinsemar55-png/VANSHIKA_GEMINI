@@ -1,7 +1,9 @@
 import html
+import inspect
 import io
 import math
 import os
+import re
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from pyrogram import filters
 from pyrogram.enums import ChatType, ParseMode
@@ -16,6 +18,7 @@ FONT_CANDIDATES = [
     "assets/font.ttf",
     "assets/arial.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
 ]
 
 
@@ -27,6 +30,13 @@ def _load_font(size: int):
             except Exception:
                 pass
     return ImageFont.load_default()
+
+
+def _safe_canvas_text(text: str, fallback: str = "Member") -> str:
+    # Remove non-ASCII decorative symbols/emojis so PIL does not render tofu boxes
+    cleaned = re.sub(r"[^\x20-\x7E]", "", text or "").strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned if cleaned else fallback
 
 
 def _draw_gemini_star(draw: ImageDraw.ImageDraw, cx: int, cy: int, outer_r: int, fill):
@@ -44,7 +54,6 @@ def _make_thumbnail_bg(width: int = 1280, height: int = 720) -> Image.Image:
     glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     gdraw = ImageDraw.Draw(glow)
 
-    # Gemini aurora glow
     gdraw.ellipse((-180, -140, 680, 560), fill=(46, 92, 255, 130))
     gdraw.ellipse((560, -160, 1460, 520), fill=(176, 66, 255, 125))
     gdraw.ellipse((320, 260, 1220, 920), fill=(255, 79, 179, 95))
@@ -64,32 +73,53 @@ def _make_thumbnail_bg(width: int = 1280, height: int = 720) -> Image.Image:
     return out
 
 
-async def create_welcome_thumbnail(client, user, chat_title: str) -> io.BytesIO:
-    width, height = 1280, 720
-    canvas = _make_thumbnail_bg(width, height)
-
-    # Member avatar fetch
-    avatar = None
+async def _fetch_avatar(client, user) -> Image.Image | None:
     temp_path = None
     try:
-        async for photo in client.get_chat_photos(user.id, limit=1):
-            temp_path = await client.download_media(photo.file_id)
-            break
-        if temp_path and os.path.exists(temp_path):
-            avatar = Image.open(temp_path).convert("RGBA")
-    except Exception:
-        avatar = None
+        file_id = None
+        getter = client.get_chat_photos(user.id, limit=1)
+        if inspect.isasyncgen(getter):
+            async for photo in getter:
+                file_id = getattr(photo, "file_id", None)
+                break
+        else:
+            photos = await getter if inspect.isawaitable(getter) else getter
+            if photos:
+                file_id = getattr(photos[0], "file_id", None)
+
+        if not file_id:
+            chat_obj = await client.get_chat(user.id)
+            if getattr(chat_obj, "photo", None):
+                file_id = getattr(chat_obj.photo, "big_file_id", None) or getattr(
+                    chat_obj.photo, "small_file_id", None
+                )
+
+        if file_id:
+            temp_path = await client.download_media(file_id)
+            if temp_path and os.path.exists(temp_path):
+                return Image.open(temp_path).convert("RGBA")
+    except Exception as e:
+        print(f"[welcome] avatar error: {e}")
     finally:
         if temp_path and os.path.exists(temp_path):
             try:
                 os.remove(temp_path)
             except Exception:
                 pass
+    return None
+
+
+async def create_welcome_thumbnail(client, user, chat_title: str) -> io.BytesIO:
+    width, height = 1280, 720
+    canvas = _make_thumbnail_bg(width, height)
 
     av_size = 330
+    avatar = await _fetch_avatar(client, user)
     if avatar is None:
         avatar = Image.new("RGBA", (av_size, av_size), (32, 38, 72, 255))
-        _draw_gemini_star(ImageDraw.Draw(avatar), av_size // 2, av_size // 2, 100, (140, 205, 255, 255))
+        _draw_gemini_star(
+            ImageDraw.Draw(avatar), av_size // 2, av_size // 2, 100, (140, 205, 255, 255)
+        )
     else:
         avatar = avatar.resize((av_size, av_size), Image.Resampling.LANCZOS)
 
@@ -98,7 +128,9 @@ async def create_welcome_thumbnail(client, user, chat_title: str) -> io.BytesIO:
 
     av_x, av_y = 115, (height - av_size) // 2
     ring_pad = 16
-    ring_layer = Image.new("RGBA", (av_size + ring_pad * 2, av_size + ring_pad * 2), (0, 0, 0, 0))
+    ring_layer = Image.new(
+        "RGBA", (av_size + ring_pad * 2, av_size + ring_pad * 2), (0, 0, 0, 0)
+    )
     ImageDraw.Draw(ring_layer).ellipse(
         (0, 0, av_size + ring_pad * 2, av_size + ring_pad * 2),
         outline=(135, 195, 255, 240),
@@ -108,16 +140,10 @@ async def create_welcome_thumbnail(client, user, chat_title: str) -> io.BytesIO:
     canvas.paste(ring_layer, (av_x - ring_pad, av_y - ring_pad), ring_layer)
     canvas.paste(avatar, (av_x, av_y), mask)
 
-    # Minimal text inside 1280x720 thumbnail:
-    # 1) Welcome to <Group Name>
-    # 2) Member Name
-    # 3) User ID
-    # 4) Bot Name (Gemini Music)
     draw = ImageDraw.Draw(canvas)
     tx = 510
-    raw_name = (user.first_name or "Member").strip()
-    short_name = raw_name if len(raw_name) <= 20 else raw_name[:19] + "…"
-    short_group = chat_title if len(chat_title) <= 24 else chat_title[:23] + "…"
+    short_name = _safe_canvas_text(user.first_name or user.username or "Member", "Member")[:20]
+    short_group = _safe_canvas_text(chat_title or "Group", "Group")[:24]
 
     f_welcome = _load_font(42)
     f_name = _load_font(82)
@@ -166,11 +192,13 @@ async def member_welcome(client, message: Message):
         raw_name = (member.first_name or "Member").strip()
         safe_name = html.escape(raw_name)
         mention = f'<a href="tg://user?id={member.id}">{safe_name}</a>'
+        username = f"@{member.username}" if member.username else "None"
 
         caption = (
             f"<blockquote>"
             f"✦ <b>ᴡᴇʟᴄᴏᴍᴇ ᴛᴏ {safe_chat}</b> ✦\n\n"
             f"• <b>ɴᴀᴍᴇ :</b> {mention}\n"
+            f"• <b>ᴜsᴇʀɴᴀᴍᴇ :</b> {html.escape(username)}\n"
             f"• <b>ᴜsᴇʀ ɪᴅ :</b> <code>{member.id}</code>\n"
             f"• <b>ʙᴏᴛ :</b> {html.escape(BOT_NAME)}"
             f"</blockquote>"
