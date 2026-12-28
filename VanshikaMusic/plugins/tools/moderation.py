@@ -31,8 +31,10 @@ _BOT_USERNAME_CACHE: str | None = None
 FONT_CANDIDATES = [
     "assets/font.ttf",
     "assets/arial.ttf",
+    "assets/bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
 ]
 
 PALETTE_ROTATION = [
@@ -46,22 +48,22 @@ PALETTE_ROTATION = [
 _THEME_CYCLE = itertools.cycle(PALETTE_ROTATION)
 
 AVATAR_BG_COLORS = [
-    (229, 57, 53, 255),     # 1. Red
-    (67, 160, 71, 255),     # 2. Green
-    (30, 136, 229, 255),    # 3. Blue
-    (251, 140, 0, 255),     # 4. Orange
-    (142, 36, 170, 255),    # 5. Purple
-    (0, 172, 193, 255),     # 6. Cyan
-    (216, 27, 96, 255),     # 7. Pink
-    (0, 137, 123, 255),     # 8. Teal
-    (94, 53, 177, 255),     # 9. Indigo
-    (244, 81, 30, 255),     # 10. Deep Orange
-    (124, 179, 66, 255),    # 11. Lime Green
-    (57, 73, 171, 255),     # 12. Royal Blue
-    (192, 202, 51, 255),    # 13. Yellow Olive
-    (109, 76, 65, 255),     # 14. Brown
-    (84, 110, 122, 255),    # 15. Slate
-    (233, 30, 99, 255),     # 16. Rose
+    (229, 57, 53, 255),
+    (67, 160, 71, 255),
+    (30, 136, 229, 255),
+    (251, 140, 0, 255),
+    (142, 36, 170, 255),
+    (0, 172, 193, 255),
+    (216, 27, 96, 255),
+    (0, 137, 123, 255),
+    (94, 53, 177, 255),
+    (244, 81, 30, 255),
+    (124, 179, 66, 255),
+    (57, 73, 171, 255),
+    (192, 202, 51, 255),
+    (109, 76, 65, 255),
+    (84, 110, 122, 255),
+    (233, 30, 99, 255),
 ]
 
 
@@ -98,8 +100,23 @@ def _is_approved(chat_id: int, user_id: int) -> bool:
     return user_id in APPROVED.get(chat_id, set())
 
 
+def _discover_fonts() -> list[str]:
+    found = list(FONT_CANDIDATES)
+    if os.path.isdir("assets"):
+        for root, _, files in os.walk("assets"):
+            for fn in sorted(files):
+                if fn.lower().endswith((".ttf", ".otf")):
+                    p = os.path.join(root, fn)
+                    if p not in found:
+                        found.append(p)
+    return found
+
+
+_ALL_FONTS = _discover_fonts()
+
+
 def _load_font(size: int):
-    for p in FONT_CANDIDATES:
+    for p in _ALL_FONTS:
         if os.path.exists(p):
             try:
                 return ImageFont.truetype(p, size)
@@ -118,6 +135,8 @@ def _entity_name(entity, fallback: str = "User") -> str:
     ).strip()
     if full:
         return full
+    if getattr(entity, "username", None):
+        return str(entity.username).strip()
     if getattr(entity, "id", None) is not None:
         return str(entity.id)
     return fallback
@@ -126,21 +145,21 @@ def _entity_name(entity, fallback: str = "User") -> str:
 def _normalize_card_text(text: str) -> str:
     norm = unicodedata.normalize("NFKC", text or "")
     norm = re.sub(r"[\r\n\t]+", " ", norm)
-    safe_chars = []
+    out = []
     for ch in norm:
         cat = unicodedata.category(ch)
         if cat.startswith(("L", "N")) and ord(ch) < 0x1F000:
-            safe_chars.append(ch)
+            out.append(ch)
         elif ch in " -_.:/()[]&+":
-            safe_chars.append(ch)
-    return re.sub(r"\s+", " ", "".join(safe_chars)).strip()
+            out.append(ch)
+    return re.sub(r"\s+", " ", "".join(out)).strip()
 
 
 def _short_label(entity, fallback: str = "User", limit: int = 24) -> str:
     raw = _entity_name(entity, fallback)
     cleaned = _normalize_card_text(raw)
     if len(cleaned) < 2 and getattr(entity, "username", None):
-        cleaned = str(entity.username)
+        cleaned = _normalize_card_text(str(entity.username))
     if not cleaned:
         uid = getattr(entity, "id", None)
         cleaned = f"{fallback} {uid}" if uid is not None else fallback
@@ -158,13 +177,11 @@ def _avatar_bg_color(entity) -> tuple[int, int, int, int]:
     if isinstance(uid, int):
         return AVATAR_BG_COLORS[abs(uid) % len(AVATAR_BG_COLORS)]
     label = _entity_name(entity, "U")
-    idx = sum(ord(ch) for ch in label) % len(AVATAR_BG_COLORS)
-    return AVATAR_BG_COLORS[idx]
+    return AVATAR_BG_COLORS[sum(ord(ch) for ch in label) % len(AVATAR_BG_COLORS)]
 
 
 def _first_letter(entity, label: str = "U") -> str:
-    raw = _short_label(entity, label, limit=10)
-    for ch in raw:
+    for ch in _short_label(entity, label, limit=10):
         if ch.isalnum():
             return ch.upper()
     return "U"
@@ -373,16 +390,16 @@ async def _force_delete_cb_message(client, cq: CallbackQuery, chat_id: int):
         return
     target_chat_id = msg.chat.id if getattr(msg, "chat", None) else chat_id
     msg_id = getattr(msg, "id", None)
+    try:
+        await msg.delete()
+        return
+    except Exception as e:
+        print(f"[mod_delete] msg.delete failed: {e}")
     if msg_id is not None:
         try:
             await client.delete_messages(target_chat_id, [msg_id])
-            return
-        except Exception:
-            pass
-    try:
-        await msg.delete()
-    except Exception:
-        pass
+        except Exception as e:
+            print(f"[mod_delete] delete_messages failed: {e}")
 
 
 async def _resolve_cb_chat(client, cq: CallbackQuery, chat_id: int):
@@ -543,7 +560,7 @@ async def unban_cmd(client, message: Message):
     )
 
 
-@app.on_callback_query(filters.regex(r"^mod_unban:(-?\d+):(\d+)$"))
+@app.on_callback_query(filters.regex(r"^mod_unban:(-?\d+):(\d+)$"), group=-1)
 async def mod_unban_cb(client, cq: CallbackQuery):
     chat_id, user_id = int(cq.matches[0].group(1)), int(cq.matches[0].group(2))
     if not cq.from_user or not await _is_admin(client, chat_id, cq.from_user.id):
@@ -624,7 +641,7 @@ async def unmute_cmd(client, message: Message):
     await _send_unmute_card(client, message.chat, message.from_user, target)
 
 
-@app.on_callback_query(filters.regex(r"^mod_unmute:(-?\d+):(\d+)$"))
+@app.on_callback_query(filters.regex(r"^mod_unmute:(-?\d+):(\d+)$"), group=-1)
 async def mod_unmute_cb(client, cq: CallbackQuery):
     chat_id, user_id = int(cq.matches[0].group(1)), int(cq.matches[0].group(2))
     if not cq.from_user or not await _is_admin(client, chat_id, cq.from_user.id):
@@ -678,7 +695,7 @@ async def unapprove_cmd(client, message: Message):
     await _send_unapprove_card(client, message.chat, message.from_user, target)
 
 
-@app.on_callback_query(filters.regex(r"^mod_unapprove:(-?\d+):(\d+)$"))
+@app.on_callback_query(filters.regex(r"^mod_unapprove:(-?\d+):(\d+)$"), group=-1)
 async def mod_unapprove_cb(client, cq: CallbackQuery):
     chat_id, user_id = int(cq.matches[0].group(1)), int(cq.matches[0].group(2))
     if not cq.from_user or not await _is_admin(client, chat_id, cq.from_user.id):
@@ -731,7 +748,7 @@ async def warn_cmd(client, message: Message):
     )
 
 
-@app.on_callback_query(filters.regex(r"^mod_remwarn:(-?\d+):(\d+)$"))
+@app.on_callback_query(filters.regex(r"^mod_remwarn:(-?\d+):(\d+)$"), group=-1)
 async def mod_remwarn_cb(client, cq: CallbackQuery):
     chat_id, user_id = int(cq.matches[0].group(1)), int(cq.matches[0].group(2))
     if not cq.from_user or not await _is_admin(client, chat_id, cq.from_user.id):
