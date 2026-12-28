@@ -8,7 +8,13 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from VanshikaMusic import app
 from config import BANNED_USERS
 
+try:
+    from pyrogram.enums import ChatMembersFilter
+except Exception:
+    ChatMembersFilter = None
+
 ACTIVE_TAGS: dict[int, bool] = {}
+SEEN_MEMBERS: dict[int, dict[int, tuple[str, bool]]] = {}
 
 TAG_COMMANDS = ["tagall", "all", "mentionall", "admins"]
 STOP_COMMANDS = ["cancel", "stoptag", "tagoff", "stopall"]
@@ -26,6 +32,32 @@ def _add_me_keyboard() -> InlineKeyboardMarkup:
             ]
         ]
     )
+
+
+def _user_display_name(user) -> str:
+    return (
+        " ".join(
+            p for p in [getattr(user, "first_name", ""), getattr(user, "last_name", "")] if p
+        ).strip()
+        or getattr(user, "username", "")
+        or str(user.id)
+    )
+
+
+def _record_user(chat_id: int, user):
+    if not user or getattr(user, "is_deleted", False):
+        return
+    bucket = SEEN_MEMBERS.setdefault(chat_id, {})
+    bucket[user.id] = (_user_display_name(user), bool(getattr(user, "is_bot", False)))
+
+
+@app.on_message(filters.group & ~BANNED_USERS, group=45)
+async def _track_group_members(client, message: Message):
+    if message.chat:
+        _record_user(message.chat.id, message.from_user)
+        if message.new_chat_members:
+            for m in message.new_chat_members:
+                _record_user(message.chat.id, m)
 
 
 async def _is_admin(client, chat_id: int, user_id: int) -> bool:
@@ -58,28 +90,50 @@ def _mention_html(user_id: int, name: str, emoji: str = "🔵") -> str:
     return f'{emoji} <a href="tg://user?id={user_id}">{safe_name}</a>'
 
 
+async def _iter_members_safe(client, chat_id: int, filt):
+    try:
+        kwargs = {"filter": filt} if filt is not None else {}
+        async for member in client.get_chat_members(chat_id, **kwargs):
+            user = getattr(member, "user", None)
+            if user and not getattr(user, "is_deleted", False):
+                yield user
+    except Exception:
+        return
+
+
 async def _collect_members(client, chat_id: int, admins_only: bool = False):
     members = []
     seen = set()
-    try:
-        filter_mode = "administrators" if admins_only else "all"
-        async for member in client.get_chat_members(chat_id, filter=filter_mode):
-            user = getattr(member, "user", None)
-            if not user or getattr(user, "is_deleted", False):
-                continue
+
+    filters_to_try = []
+    if admins_only:
+        filters_to_try.append(getattr(ChatMembersFilter, "ADMINISTRATORS", "administrators"))
+    else:
+        if ChatMembersFilter is not None:
+            for attr in ("SEARCH", "RECENT", "ADMINISTRATORS"):
+                val = getattr(ChatMembersFilter, attr, None)
+                if val is not None:
+                    filters_to_try.append(val)
+        filters_to_try.extend(["all", None])
+
+    for filt in filters_to_try:
+        got_any = False
+        async for user in _iter_members_safe(client, chat_id, filt):
+            got_any = True
             if user.id in seen:
                 continue
             seen.add(user.id)
-            full_name = (
-                " ".join(
-                    p for p in [getattr(user, "first_name", ""), getattr(user, "last_name", "")] if p
-                ).strip()
-                or getattr(user, "username", "")
-                or str(user.id)
-            )
-            members.append((user.id, full_name, bool(getattr(user, "is_bot", False))))
-    except Exception:
-        pass
+            members.append((user.id, _user_display_name(user), bool(getattr(user, "is_bot", False))))
+        if admins_only and got_any:
+            break
+
+    # Fallback: cached group users if Telegram/fork restricts get_chat_members
+    if not admins_only:
+        for uid, (name, is_bot) in SEEN_MEMBERS.get(chat_id, {}).items():
+            if uid not in seen:
+                seen.add(uid)
+                members.append((uid, name, is_bot))
+
     return members
 
 
@@ -93,6 +147,8 @@ async def tag_all_handler(client, message: Message):
         return
     if not message.from_user:
         return
+
+    _record_user(message.chat.id, message.from_user)
 
     if not await _is_admin(client, message.chat.id, message.from_user.id):
         return await message.reply_text("Sirf admins hi tagall chala sakte hain.")
@@ -108,22 +164,18 @@ async def tag_all_handler(client, message: Message):
     cmd_name = message.command[0].lower() if message.command else ""
     admins_only = cmd_name == "admins"
 
-    caller_name = (
-        " ".join(
-            p for p in [getattr(message.from_user, "first_name", ""), getattr(message.from_user, "last_name", "")] if p
-        ).strip()
-        or "Boss"
-    )
+    caller_name = _user_display_name(message.from_user)
     caller_mention = f'<a href="tg://user?id={message.from_user.id}">{html.escape(caller_name)}</a>'
     safe_msg = html.escape(custom_text) if custom_text else "All Tag"
 
     members = await _collect_members(client, chat_id, admins_only=admins_only)
-    if not members:
-        return await message.reply_text("Members fetch nahi ho paaye.")
 
-    # Ensure caller is included in the tag list too
+    # Always include caller
     if all(uid != message.from_user.id for uid, _, _ in members):
         members.insert(0, (message.from_user.id, caller_name, False))
+
+    if not members:
+        return await message.reply_text("Members fetch nahi ho paaye.")
 
     ACTIVE_TAGS[chat_id] = True
     chunk_size = 5
