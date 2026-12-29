@@ -25,17 +25,32 @@ _last_reload_time = {}
 )
 async def reload_admin_cache(client, message: Message):
     chat_id = message.chat.id
+    user_mention = message.from_user.mention if message.from_user else "Unknown"
+
+    # यूज़र का /reload मैसेज डिलीट करो
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
     now = time.time()
     last_time = _last_reload_time.get(chat_id, 0)
     remaining = int(RELOAD_COOLDOWN - (now - last_time))
 
+    # 2 मिनट बाकी हैं तो बचे हुए सेकंड बताओ
     if remaining > 0:
-        return await message.reply_text(
-            f"⏳ **Please wait `{remaining}` seconds** before using `/reload` again.",
-            quote=True,
+        wait_msg = await client.send_message(
+            chat_id=chat_id,
+            text=f"⏳ **Please wait `{remaining}` seconds** before using `/reload` again.",
         )
+        await asyncio.sleep(8)
+        try:
+            await wait_msg.delete()
+        except Exception:
+            pass
+        return
 
-    status = await message.reply_text("🔄 **Reloading admin list...**", quote=True)
+    status = await client.send_message(chat_id, "🔄 **Reloading admin list...**")
     try:
         admin_list = []
         async for m in app.get_chat_members(
@@ -62,7 +77,7 @@ async def reload_admin_cache(client, message: Message):
         await status.edit_text(
             f"✅ **Successfully Reloaded!**\n\n"
             f"👥 **Admins & Auth Users:** `{len(admin_list)}`\n"
-            f"👤 **Reloaded by:** {message.from_user.mention if message.from_user else 'Unknown'}\n"
+            f"👤 **Reloaded by:** {user_mention}\n"
             f"⏳ **Next reload after:** `2 minutes`",
             reply_markup=buttons,
         )
