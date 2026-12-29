@@ -13,25 +13,22 @@ from config import BANNED_USERS
 from VanshikaMusic import app
 from VanshikaMusic.misc import db
 from VanshikaMusic.utils.database import get_authuser_names
-from VanshikaMusic.utils.decorators.admins import AdminActual
 from VanshikaMusic.utils.formatters import alpha_to_int
 
-# 2 मिनट (120 सेकंड) cooldown प्रति chat
 RELOAD_COOLDOWN = 120
 _last_reload_time = {}
 
 
 @app.on_message(
-    filters.command(["reload", "admincache"]) & filters.group & ~BANNED_USERS
+    filters.command(["reload", "admincache"]) & filters.group & ~BANNED_USERS,
+    group=-1,
 )
-@AdminActual
 async def reload_admin_cache(client, message: Message):
     chat_id = message.chat.id
     now = time.time()
     last_time = _last_reload_time.get(chat_id, 0)
     remaining = int(RELOAD_COOLDOWN - (now - last_time))
 
-    # अगर 2 मिनट पूरे नहीं हुए तो बचे हुए सेकंड बताए
     if remaining > 0:
         return await message.reply_text(
             f"⏳ **Please wait `{remaining}` seconds** before using `/reload` again.",
