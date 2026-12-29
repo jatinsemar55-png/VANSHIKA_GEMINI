@@ -16,7 +16,6 @@ from pyrogram.types import ChatMemberUpdated, InlineKeyboardButton, InlineKeyboa
 from VanshikaMusic import app
 
 WELCOME_ENABLED: Dict[int, bool] = {}
-# (chat_id, user_id) -> last_welcomed_timestamp (prevents double-send, allows rejoin after cooldown)
 _RECENT_WELCOMES: Dict[Tuple[int, int], float] = {}
 _AVATAR_CACHE: Dict[int, Tuple[float, bytes]] = {}
 
@@ -39,12 +38,18 @@ SIXTEEN_THEMES: Tuple[Tuple[str, Tuple[int, int, int], Tuple[int, int, int], Tup
     ("Emerald", (10, 138, 92), (6, 36, 32), (42, 242, 168)),
 )
 
+JOINED_STATUSES = {
+    ChatMemberStatus.MEMBER,
+    ChatMemberStatus.ADMINISTRATOR,
+    ChatMemberStatus.OWNER,
+}
+
 
 def _is_enabled(chat_id: int) -> bool:
     return WELCOME_ENABLED.get(chat_id, True)
 
 
-def _should_welcome(chat_id: int, user_id: int, cooldown: float = 6.0) -> bool:
+def _should_welcome(chat_id: int, user_id: int, cooldown: float = 3.0) -> bool:
     now = time.monotonic()
     key = (chat_id, user_id)
     last = _RECENT_WELCOMES.get(key, 0.0)
@@ -249,10 +254,9 @@ async def welcome_member_updated(_, update: ChatMemberUpdated):
         return
     new_m = update.new_chat_member
     old_m = update.old_chat_member
-    if not new_m or new_m.status != ChatMemberStatus.MEMBER:
+    if not new_m or new_m.status not in JOINED_STATUSES:
         return
-    # Allow fresh joins AND leave->rejoin transitions
-    if old_m and old_m.status == ChatMemberStatus.MEMBER:
+    if old_m and old_m.status in JOINED_STATUSES:
         return
     member = new_m.user
     if not member or member.is_self:
@@ -296,4 +300,3 @@ async def welcome_test_cmd(_, message: Message):
     )
     if target:
         await _send_welcome_to_chat(message.chat.id, message.chat.title or "GROUP", target, reply_to_message=message)
-        
