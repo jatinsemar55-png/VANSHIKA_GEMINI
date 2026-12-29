@@ -23,7 +23,12 @@ from pytgcalls.exceptions import (
 )
 from pytgcalls.types import Update
 from pytgcalls.types.input_stream import AudioPiped, AudioVideoPiped
-from pytgcalls.types.input_stream.quality import HighQualityAudio, MediumQualityVideo
+from pytgcalls.types.input_stream.quality import (
+    HighQualityAudio,
+    LowQualityAudio,
+    MediumQualityAudio,
+    MediumQualityVideo,
+)
 from pytgcalls.types.stream import StreamAudioEnded
 from youtubesearchpython.__future__ import VideosSearch
 
@@ -75,6 +80,16 @@ bot_settings_db = mongodb.bot_settings
 _CACHE_CHANNEL_ID = None
 _CACHE_LOADED = False
 _UPLOADING_VIDS = set()
+
+def _audio_quality():
+    """Select VC audio quality via VC_AUDIO_QUALITY env (default: high for clean full-range music)."""
+    mode = (os.getenv("VC_AUDIO_QUALITY", "high") or "high").strip().lower()
+    if mode == "medium":
+        return MediumQualityAudio()
+    if mode == "low":
+        return LowQualityAudio()
+    return HighQualityAudio()
+
 
 
 def is_autoplay_busy(chat_id: int) -> bool:
@@ -1039,14 +1054,14 @@ class Call(PyTgCalls):
         stream = (
             AudioVideoPiped(
                 out,
-                audio_parameters=HighQualityAudio(),
+                audio_parameters=_audio_quality(),
                 video_parameters=MediumQualityVideo(),
                 additional_ffmpeg_parameters=f"-ss {played} -to {duration}",
             )
             if playing[0]["streamtype"] == "video"
             else AudioPiped(
                 out,
-                audio_parameters=HighQualityAudio(),
+                audio_parameters=_audio_quality(),
                 additional_ffmpeg_parameters=f"-ss {played} -to {duration}",
             )
         )
@@ -1091,11 +1106,11 @@ class Call(PyTgCalls):
         if video:
             stream = AudioVideoPiped(
                 link,
-                audio_parameters=HighQualityAudio(),
+                audio_parameters=_audio_quality(),
                 video_parameters=MediumQualityVideo(),
             )
         else:
-            stream = AudioPiped(link, audio_parameters=HighQualityAudio())
+            stream = AudioPiped(link, audio_parameters=_audio_quality())
         await assistant.change_stream(
             chat_id,
             stream,
@@ -1106,14 +1121,14 @@ class Call(PyTgCalls):
         stream = (
             AudioVideoPiped(
                 file_path,
-                audio_parameters=HighQualityAudio(),
+                audio_parameters=_audio_quality(),
                 video_parameters=MediumQualityVideo(),
                 additional_ffmpeg_parameters=f"-ss {to_seek} -to {duration}",
             )
             if mode == "video"
             else AudioPiped(
                 file_path,
-                audio_parameters=HighQualityAudio(),
+                audio_parameters=_audio_quality(),
                 additional_ffmpeg_parameters=f"-ss {to_seek} -to {duration}",
             )
         )
@@ -1123,7 +1138,7 @@ class Call(PyTgCalls):
         assistant = await group_assistant(self, config.LOG_GROUP_ID)
         await assistant.join_group_call(
             config.LOG_GROUP_ID,
-            AudioVideoPiped(link),
+            AudioPiped(link, audio_parameters=_audio_quality()),
             stream_type=StreamType().pulse_stream,
         )
         await asyncio.sleep(0.2)
@@ -1143,11 +1158,11 @@ class Call(PyTgCalls):
         if video:
             stream = AudioVideoPiped(
                 link,
-                audio_parameters=HighQualityAudio(),
+                audio_parameters=_audio_quality(),
                 video_parameters=MediumQualityVideo(),
             )
         else:
-            stream = AudioPiped(link, audio_parameters=HighQualityAudio())
+            stream = AudioPiped(link, audio_parameters=_audio_quality())
         try:
             await assistant.join_group_call(
                 chat_id,
@@ -1181,7 +1196,9 @@ class Call(PyTgCalls):
         client=None,
     ) -> bool:
         if int(chat_id) in autoplay_busy:
-            return True
+            await asyncio.sleep(0.5)
+            if int(chat_id) in autoplay_busy:
+                return True
 
         autoplay_busy.add(int(chat_id))
         mystic = None
@@ -1250,13 +1267,13 @@ class Call(PyTgCalls):
                         stream = (
                             AudioVideoPiped(
                                 file_path,
-                                audio_parameters=HighQualityAudio(),
+                                audio_parameters=_audio_quality(),
                                 video_parameters=MediumQualityVideo(),
                             )
                             if video
                             else AudioPiped(
                                 file_path,
-                                audio_parameters=HighQualityAudio(),
+                                audio_parameters=_audio_quality(),
                             )
                         )
                         await client.change_stream(chat_id, stream)
@@ -1415,13 +1432,13 @@ class Call(PyTgCalls):
                 if video:
                     stream = AudioVideoPiped(
                         link,
-                        audio_parameters=HighQualityAudio(),
+                        audio_parameters=_audio_quality(),
                         video_parameters=MediumQualityVideo(),
                     )
                 else:
                     stream = AudioPiped(
                         link,
-                        audio_parameters=HighQualityAudio(),
+                        audio_parameters=_audio_quality(),
                     )
                 try:
                     await client.change_stream(chat_id, stream)
@@ -1477,13 +1494,13 @@ class Call(PyTgCalls):
                 if video:
                     stream = AudioVideoPiped(
                         file_path,
-                        audio_parameters=HighQualityAudio(),
+                        audio_parameters=_audio_quality(),
                         video_parameters=MediumQualityVideo(),
                     )
                 else:
                     stream = AudioPiped(
                         file_path,
-                        audio_parameters=HighQualityAudio(),
+                        audio_parameters=_audio_quality(),
                     )
                 try:
                     await client.change_stream(chat_id, stream)
@@ -1530,11 +1547,11 @@ class Call(PyTgCalls):
                 stream = (
                     AudioVideoPiped(
                         videoid,
-                        audio_parameters=HighQualityAudio(),
+                        audio_parameters=_audio_quality(),
                         video_parameters=MediumQualityVideo(),
                     )
                     if str(streamtype) == "video"
-                    else AudioPiped(videoid, audio_parameters=HighQualityAudio())
+                    else AudioPiped(videoid, audio_parameters=_audio_quality())
                 )
                 try:
                     await client.change_stream(chat_id, stream)
@@ -1556,13 +1573,13 @@ class Call(PyTgCalls):
                 if video:
                     stream = AudioVideoPiped(
                         queued,
-                        audio_parameters=HighQualityAudio(),
+                        audio_parameters=_audio_quality(),
                         video_parameters=MediumQualityVideo(),
                     )
                 else:
                     stream = AudioPiped(
                         queued,
-                        audio_parameters=HighQualityAudio(),
+                        audio_parameters=_audio_quality(),
                     )
                 try:
                     await client.change_stream(chat_id, stream)
