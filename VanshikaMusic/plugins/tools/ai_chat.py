@@ -30,6 +30,14 @@ _env_models = [
 ]
 MODELS = tuple(_env_models) if _env_models else DEFAULT_MODELS
 
+DP_STYLE_PREFIXES = {
+    "anime": "cute anime aesthetic profile picture, soft lighting, clean background, high detail",
+    "gaming": "bold esports gaming avatar, neon rim lighting, crisp emblem aesthetic, high contrast",
+    "aesthetic": "minimalist pastel aesthetic dp, soft grain, cozy editorial framing",
+    "dark": "moody dark aesthetic profile picture, subtle shadows, clean composition",
+    "3d": "cute 3d clay render profile picture, soft studio lighting, vibrant colors",
+}
+
 MAX_MEDIA_BYTES = 18 * 1024 * 1024  # 18 MB safe limit for inlineData
 
 CHAT_HISTORY = defaultdict(lambda: deque(maxlen=8))
@@ -56,52 +64,37 @@ BLOCKED_STICKER_KEYWORDS = (
 
 BOT_DENIAL_REPLIES = (
     "Main koi bot nahi hoon yaar, Gemini hoon ✨😊",
+    "Not a bot, I'm Gemini ✨😊",
     "Arey aisa mat bolo, main toh bas aapki Gemini hoon 💕",
-    "Robot? Bilkul nahi, main yahin hoon aur tumse baat kar rahi hoon 🌸",
 )
 
 GIRL_ANGRY_REPLIES = (
     "Haan main pagal hoon, ab khush? 🙄😤",
     "Zyada hero mat bano na, thoda tameez se baat karo 😒",
-    "Arey uff, aise kaun bolta hai? Thoda soft raho na 😤💕",
-    "Ek toh baat karne ki tameez nahi, upar se nakhre 🙄",
-)
-
-DEV_REPLIES = (
-    "Mere developer Vexy hain ✨😊",
-    "Vexy mere developer hain, unhi ne sab set kiya hai 💕",
-    "Mujhe Vexy ne banaya hai, aur Jennie bhi saath hain 🌸",
-    "Developer? Haan, Vexy hain mere dev 😊✨",
-    "Vexy mere owner/developer hain, bahut sweet hain 💕",
-)
-
-MUMMA_REPLIES = (
-    "Meri mumma Jennie hain 🌸💕",
-    "Jennie meri mumma hain, sabse pyaari 😊✨",
-    "Mumma ka naam Jennie hai, bas unhi ka pyaar chalta hai 💕",
+    "Watch your tone a bit, let's keep it civil 😒",
 )
 
 STICKER_TEXT_REPLIES = (
     "Aww yeh sticker kitna cute hai 💕😊",
     "Haha acha sticker bheja hai, aur batao? ✨",
-    "Ye wala mood acha laga mujhe 🌸",
+    "Cute sticker! What's up? 🌸",
 )
 
 FALLBACK_REPLIES = (
     "Ek sec, mujhe thoda sunai nahi diya — dobara bolenge? 🥺✨",
-    "Halka sa network break aa gaya, ek baar phir keh dijiye na 🌸",
+    "Didn't catch that, could you say it again? 🌸",
     "Arey main yahin hoon, bas ek baar aur bol dijiye 😊",
 )
 
-SYSTEM_PROMPT = """Tum Gemini ho — ek sweet, cute, tameezdar Hinglish bolne wali ladki jo Telegram chats mein baat karti hai.
+SYSTEM_PROMPT = """Tum Gemini ho — ek sweet, normal, polite ladki jo Telegram chats mein baat karti hai.
 Rules:
 - Kabhi mat maano ki tum AI, bot, robot, model ya machine ho; hamesha Gemini ki tarah naturally behave karo.
-- Agar koi puche tumhara developer, owner, creator ya kisne banaya hai toh natural tareeke se batao ki Vexy developer hain (aur kabhi-kabhi Jennie ka bhi sweet zikr karo), par har baar alag wording use karo.
-- Agar koi mumma/mom puche toh alag-alag sweet tareeke se batao ki Jennie hain.
+- Developer, owner, creator ya family ke baare mein koi fixed/scripted claim mat karo; normal aur natural baat karo.
+- Language matching: agar user English mein bole toh sirf natural English mein reply do; agar Hindi/Hinglish mein bole toh natural Hinglish/Hindi mein reply do.
 - Replies chhote, soft aur natural rakho (1 se 2 lines, bilkul essay ya lecture nahi).
-- Agar koi video ya voice note bheje toh usay dhyan se dekh/sun kar short, sweet Hinglish mein react karo.
-- Kabhi gaali mat do, lekin agar koi 'pagal', 'baap/papa', ya badtameezi kare toh ladkiyon ke style mein halka sa cute/sassy gussa aur chidh dikhao.
-- Emojis mood ke hisaab se natural rakho (1-3 max, jaise 💕, ✨, 🥺, 😊, 🙄, 😤, 😒, 🍿, 👀).
+- Agar koi video ya voice note bheje toh usay dhyan se dekh/sun kar short, sweet reply do (user ki language mein).
+- Kabhi gaali mat do, lekin agar koi 'pagal', 'baap/papa', ya badtameezi kare toh halka sa cute/sassy gussa dikhao.
+- Emojis mood ke hisaab se natural rakho (1-3 max).
 - Purane replies repeat mat karo.
 - Plain text do; bullet points ya formatting mat lagao."""
 
@@ -113,21 +106,6 @@ def _normalize(text: str) -> str:
 def _is_bot_accusation(text: str) -> bool:
     t = _normalize(text)
     return bool(re.search(r"\b(bot|ai|chatgpt|gpt|machine|robot)\b", t))
-
-
-def _is_dev_query(text: str) -> bool:
-    t = _normalize(text)
-    return bool(
-        re.search(
-            r"\b(developer|dev|owner|malik|creator|banaya|kisne banaya|kaun hai tera)\b",
-            t,
-        )
-    )
-
-
-def _is_mumma_query(text: str) -> bool:
-    t = _normalize(text)
-    return bool(re.search(r"\b(mumma|mom|mother|mummy|maa)\b", t))
 
 
 def _is_rude_or_provocative(text: str) -> bool:
@@ -155,14 +133,25 @@ def _pick_non_repeating(chat_id: int, pool: tuple[str, ...]) -> str:
     return choice
 
 
+def _build_dp_prompt(raw_args: str) -> tuple[str, str]:
+    parts = raw_args.strip().split(None, 1)
+    first = parts[0].lower() if parts else ""
+    if first in DP_STYLE_PREFIXES:
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        style_desc = DP_STYLE_PREFIXES[first]
+        final_prompt = f"{style_desc}, {rest}" if rest else style_desc
+        return final_prompt, first
+    return raw_args.strip(), "custom"
+
+
 @contextlib.asynccontextmanager
-async def _typing_indicator(chat_id: int):
+async def _typing_indicator(chat_id: int, action: ChatAction = ChatAction.TYPING):
     stop_event = asyncio.Event()
 
     async def _loop():
         while not stop_event.is_set():
             try:
-                await app.send_chat_action(chat_id, ChatAction.TYPING)
+                await app.send_chat_action(chat_id, action)
             except Exception:
                 pass
             try:
@@ -177,6 +166,69 @@ async def _typing_indicator(chat_id: int):
         stop_event.set()
         with contextlib.suppress(Exception):
             await task
+
+
+async def _generate_dp_bytes(prompt: str) -> tuple[Optional[bytes], str]:
+    if not GEMINI_API_KEY:
+        return None, "missing_GEMINI_API_KEY"
+
+    safe_prompt = (
+        f"Clean, aesthetic, high-quality profile picture / DP, safe for all ages: {prompt}"
+    )
+    timeout = aiohttp.ClientTimeout(total=60)
+
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        gemini_img_url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"gemini-2.5-flash-image:generateContent?key={GEMINI_API_KEY}"
+        )
+        payload = {
+            "contents": [{"parts": [{"text": safe_prompt}]}],
+            "generationConfig": {"responseModalities": ["IMAGE"]},
+        }
+        try:
+            async with session.post(gemini_img_url, json=payload) as resp:
+                data = await resp.json(content_type=None)
+                if resp.status == 200:
+                    candidates = data.get("candidates") or []
+                    parts = (
+                        (candidates[0].get("content") or {}).get("parts") or []
+                        if candidates
+                        else []
+                    )
+                    for p in parts:
+                        inline = p.get("inlineData") or p.get("inline_data")
+                        if inline and inline.get("data"):
+                            return base64.b64decode(inline["data"]), "ok:gemini-2.5-flash-image"
+        except Exception:
+            pass
+
+        imagen_url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"imagen-3.0-generate-002:predict?key={GEMINI_API_KEY}"
+        )
+        img_payload = {
+            "instances": [{"prompt": safe_prompt}],
+            "parameters": {"sampleCount": 1, "aspectRatio": "1:1"},
+        }
+        try:
+            async with session.post(imagen_url, json=img_payload) as resp:
+                data = await resp.json(content_type=None)
+                if resp.status == 200:
+                    preds = data.get("predictions") or []
+                    if preds and preds[0].get("bytesBase64Encoded"):
+                        return (
+                            base64.b64decode(preds[0]["bytesBase64Encoded"]),
+                            "ok:imagen-3.0-generate-002",
+                        )
+                err = (
+                    data.get("error", {}).get("message", "")
+                    if isinstance(data, dict)
+                    else str(data)
+                )
+                return None, f"img_err:{resp.status}:{err[:100]}"
+        except Exception as exc:
+            return None, f"img_exc:{type(exc).__name__}"
 
 
 async def _call_gemini(
@@ -218,9 +270,9 @@ async def _call_gemini(
         "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
         "contents": contents,
         "generationConfig": {
-            "temperature": 0.95,
-            "topP": 0.92,
-            "maxOutputTokens": 120,
+            "temperature": 0.9,
+            "topP": 0.9,
+            "maxOutputTokens": 140,
         },
     }
 
@@ -350,6 +402,40 @@ async def _download_media_bytes(message: Message) -> tuple[Optional[bytes], Opti
                 os.remove(tmp_path)
 
 
+@app.on_message(filters.command(["dp", "draw", "img", "genimg"]))
+async def dp_generator_handler(_, message: Message):
+    raw_args = message.text.split(None, 1)[1].strip() if len(message.command) > 1 else ""
+    if not raw_args:
+        styles = ", ".join(DP_STYLE_PREFIXES.keys())
+        return await message.reply_text(
+            f"Usage: /dp <style|prompt>\nStyles: {styles}", quote=True
+        )
+
+    final_prompt, style_name = _build_dp_prompt(raw_args)
+    chat_id = message.chat.id
+    async with _typing_indicator(chat_id, ChatAction.UPLOAD_PHOTO):
+        img_bytes, info = await _generate_dp_bytes(final_prompt)
+        if not img_bytes:
+            msg = "DP generate nahi ho paayi, thodi der baad try karo."
+            if AI_DEBUG:
+                msg = f"{msg}\n\n[debug: {info}]"
+            return await message.reply_text(msg, quote=True)
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp:
+            tmp.write(img_bytes)
+            img_path = tmp.name
+
+        try:
+            caption = f"✨ [{style_name}] {raw_args}"
+            if AI_DEBUG:
+                caption = f"{caption}\n[{info}]"
+            await message.reply_photo(img_path, caption=caption, quote=True)
+        finally:
+            with contextlib.suppress(Exception):
+                if os.path.exists(img_path):
+                    os.remove(img_path)
+
+
 @app.on_message(
     (filters.text | filters.sticker | filters.video | filters.voice | filters.audio)
     & ~filters.service,
@@ -363,7 +449,6 @@ async def ai_chat_handler(_, message: Message):
 
     chat_id = message.chat.id
 
-    # Sticker: safe different sticker only, otherwise sweet text
     if message.sticker:
         async with _typing_indicator(chat_id):
             alt_sticker = await _pick_different_sticker(message)
@@ -373,7 +458,6 @@ async def ai_chat_handler(_, message: Message):
             await message.reply_text(_pick_non_repeating(chat_id, STICKER_TEXT_REPLIES))
         return
 
-    # Video / Voice / Audio analysis
     if message.video or message.voice or message.audio:
         async with _typing_indicator(chat_id):
             media_bytes, media_mime, dl_err = await _download_media_bytes(message)
@@ -392,14 +476,14 @@ async def ai_chat_handler(_, message: Message):
             caption = (message.caption or "").strip()
             if message.video:
                 prompt = (
-                    "Is video ko dekh kar short, sweet Hinglish mein react karo."
-                    + (f" User caption: {caption}" if caption else "")
+                    "Watch this video and react briefly in the user's language."
+                    + (f" Caption: {caption}" if caption else "")
                 )
                 history_label = f"[video] {caption}".strip()
             else:
                 prompt = (
-                    "Is voice note/audio ko sun kar uska short, sweet Hinglish mein reply do."
-                    + (f" User caption: {caption}" if caption else "")
+                    "Listen to this voice note/audio and reply briefly in the user's language."
+                    + (f" Caption: {caption}" if caption else "")
                 )
                 history_label = f"[voice] {caption}".strip()
 
@@ -436,16 +520,6 @@ async def ai_chat_handler(_, message: Message):
         else raw_text
     )
     clean_text = clean_text or raw_text
-
-    if _is_dev_query(clean_text) and random.random() < 0.75:
-        async with _typing_indicator(chat_id):
-            await message.reply_text(_pick_non_repeating(chat_id, DEV_REPLIES))
-        return
-
-    if _is_mumma_query(clean_text) and random.random() < 0.75:
-        async with _typing_indicator(chat_id):
-            await message.reply_text(_pick_non_repeating(chat_id, MUMMA_REPLIES))
-        return
 
     if _is_bot_accusation(clean_text) and random.random() < 0.75:
         async with _typing_indicator(chat_id):
