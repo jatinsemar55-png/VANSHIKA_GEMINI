@@ -67,7 +67,7 @@ AVATAR_BG_COLORS = [
 ]
 
 
-def _seen_recently(chat_id: int, user_id: int, kind: str, ttl: float = 20.0) -> bool:
+def _seen_recently(chat_id: int, user_id: int, kind: str, ttl: float = 25.0) -> bool:
     now = time.monotonic()
     key = (chat_id, user_id, kind)
     last = _RECENT_MOD_EVENTS.get(key, 0.0)
@@ -86,7 +86,7 @@ def _remember_admin(chat_id: int, user_id: int, admin):
         _LAST_ADMIN_ACTION[(chat_id, user_id)] = (admin, time.monotonic())
 
 
-def _get_remembered_admin(chat_id: int, user_id: int, ttl: float = 25.0):
+def _get_remembered_admin(chat_id: int, user_id: int, ttl: float = 30.0):
     item = _LAST_ADMIN_ACTION.get((chat_id, user_id))
     if not item:
         return None
@@ -731,12 +731,25 @@ async def warn_cmd(client, message: Message):
     count = WARNS.get(key, 0) + 1
     if count >= 3:
         WARNS[key] = 0
+        _remember_admin(message.chat.id, target.id, message.from_user)
+        _mark_recent(message.chat.id, target.id, "ban")
         await client.ban_chat_member(message.chat.id, target.id)
         title = "WARN 3/3 BAN"
-    else:
-        WARNS[key] = count
-        title = f"WARN {count}/3"
+        card = await _build_card(client, title, message.chat, message.from_user, target)
+        kb = InlineKeyboardMarkup(
+            [[InlineKeyboardButton("Unban", callback_data=f"mod_unban:{message.chat.id}:{target.id}")]]
+        )
+        await client.send_photo(
+            message.chat.id,
+            card,
+            caption=_caption(title, message.chat, message.from_user, target, "• <b>Count :</b> <code>3/3</code>"),
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+        )
+        return
 
+    WARNS[key] = count
+    title = f"WARN {count}/3"
     card = await _build_card(client, title, message.chat, message.from_user, target)
     kb = _warn_kb(message.chat.id, target.id, count)
     await client.send_photo(
@@ -763,6 +776,38 @@ async def mod_remwarn_cb(client, cq: CallbackQuery):
     if chat_obj is None:
         return
     await _send_unwarn_card(client, chat_obj, cq.from_user, target, new_count)
+
+
+@app.on_message(filters.command("free", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
+async def free_cmd(client, message: Message):
+    if not message.from_user or not await _is_admin(client, message.chat.id, message.from_user.id):
+        return
+    target = await _resolve_target(client, message)
+    if not target:
+        return await message.reply_text("Reply to a user or give ID.")
+    chat_id, user_id = message.chat.id, target.id
+    WARNS[(chat_id, user_id)] = 0
+    APPROVED.get(chat_id, set()).discard(user_id)
+    perms = ChatPermissions(
+        can_send_messages=True,
+        can_send_media_messages=True,
+        can_send_other_messages=True,
+        can_add_web_page_previews=True,
+        can_send_polls=True,
+    )
+    try:
+        await client.restrict_chat_member(chat_id, user_id, perms)
+    except Exception:
+        pass
+    card = await _build_card(client, "USER FREE", message.chat, message.from_user, target)
+    kb = await _add_me_kb(client)
+    await client.send_photo(
+        chat_id,
+        card,
+        caption=_caption("USER FREE", message.chat, message.from_user, target, "• <b>Status :</b> Warns / Mute / Approve Cleared"),
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+    )
 
 
 @app.on_message(filters.command("antiforward", prefixes=["/", "."]) & filters.group & ~BANNED_USERS)
