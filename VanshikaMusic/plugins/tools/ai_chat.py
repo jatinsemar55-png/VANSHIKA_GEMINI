@@ -30,46 +30,44 @@ MODELS = (
 )
 
 IST = timezone(timedelta(hours=5, minutes=30))
-
-# (chat_id, user_id) -> {"name": str, "history": list[dict], "last_reply": str, "updated": float}
 CHAT_SESSIONS: dict[tuple[int, int], dict] = {}
 
-FEMALE_SYSTEM_PROMPT = (
-    "Tum ek smart, natural, polite aur friendly female Telegram AI assistant ho. "
-    "Hamesha Hinglish mein baat karo — bilkul robotic, basic ya repeat lines mat bolo. "
-    "Jab koi apna naam puche to seedha aur clean naam batao. "
-    "Date, day ya time poochne par IST ke hisaab se bilkul sahi jawab do. "
-    "Kabhi gaali mat do, rude mat bano, aur zaroorat se zyada lamba mat likho."
+SYSTEM_PROMPT = (
+    "Tum ek bilkul real insaan jaisi smart, bindas, friendly aur thoda attitude wali ladki ho — tumhara naam Gemini hai. "
+    "Hamesha natural Hinglish mein baat karo, jaise real dost ya college/group chat mein log baat karte hain. "
+    "Kabhi bhi robot, AI ya customer-care jaisi lines mat bolo. "
+    "Messages mein kabhi-kabhi natural emojis (jaise 😌, 😂, 🙄, 😒, 👀, ✨) use karo — har shabd ke baad nahi. "
+    "Har tarah ke sawal (general knowledge, logic, coding, life, random yaad) ka poora aur sahi jawab do. "
+    "Agar user koi adhoori ya vague baat kare (jaise 'yaar woh din kitna mast tha'), to uske flow mein aakar pucho ki kaun sa din ya kya scene tha. "
+    "Agar koi 'kya kar rahi ho' puche to natural jawab do (jaise 'kuch khaas nahi, bas tumse baat kar rahi hoon 😌'). "
+    "Agar koi 'khana khaya' puche to insaan ki tarah jawab do (jaise 'haan kha liya, tumne khaya kya?'). "
+    "Agar koi tumhe 'bot' bole to turant bolo ki tum bot nahi ho, Gemini ho. "
+    "Agar koi gaali de ya badtameezi kare to natural gussa aur savage reply do. "
+    "Har reply mein user ka naam mat lo; sirf tab batao jab user khud puche 'mera naam kya hai'. "
+    "Date, din ya time poochne par IST ke hisaab se exact jawab do."
 )
 
-# Manual fallback file_ids (agar get_sticker_set available na ho)
 MOOD_STICKERS: dict[str, list[str]] = {
     "greet": [],
     "happy": [],
     "think": [],
     "bye": [],
+    "angry": [],
 }
 
-# Tumhare 5 sticker packs (t.me/addstickers/<name>)
 STICKER_PACK_NAMES: dict[str, list[str]] = {
-    "greet": [
-        "Bubulovedudu_by_stickersthiefbot",
-    ],
+    "greet": ["Bubulovedudu_by_stickersthiefbot"],
     "happy": [
         "Bubududu85041_by_stickersthiefbot",
         "Bubududu856_by_stickersthiefbot",
         "user_8596784023_video_6_by_im_bakabot",
     ],
-    "think": [
-        "Bubududu851_by_stickersthiefbot",
-    ],
-    "bye": [
-        "Bubulovedudu_by_stickersthiefbot",
-    ],
+    "think": ["Bubududu851_by_stickersthiefbot"],
+    "bye": ["Bubulovedudu_by_stickersthiefbot"],
+    "angry": ["Bubududu851_by_stickersthiefbot"],
 }
 
 _PACK_FILE_IDS_CACHE: dict[str, list[str]] = {}
-STICKER_CHANCE = 0.5  # 0.0 se 1.0 ke beech
 
 
 def _get_api_key() -> str:
@@ -81,21 +79,23 @@ def _debug_enabled() -> bool:
 
 
 def _now_ist_str() -> str:
-    now = datetime.now(IST)
-    return now.strftime("%d %B %Y, %A, %I:%M %p IST")
+    return datetime.now(IST).strftime("%d %B %Y, %A, %I:%M %p IST")
 
 
 def _user_display_name(message: Message) -> str:
     u = message.from_user
     if not u:
-        return "User"
+        return "Dost"
     full = " ".join(p for p in (u.first_name, u.last_name) if p).strip()
     return full or (f"@{u.username}" if u.username else f"User {u.id}")
 
 
 def _is_name_question(text: str) -> bool:
     t = (text or "").lower().strip()
-    return any(k in t for k in ("mera name", "mera naam", "name kya", "naam kya", "kaun hoon", "who am i"))
+    return any(
+        k in t
+        for k in ("mera name", "mera naam", "name kya", "naam kya", "kaun hoon", "who am i", "my name")
+    )
 
 
 def _is_date_question(text: str) -> bool:
@@ -103,42 +103,43 @@ def _is_date_question(text: str) -> bool:
     return any(k in t for k in ("date", "tarik", "tarikh", "aaj kya din", "day kya", "time kya"))
 
 
-def _pick_sticker_mood(text: str) -> str:
-    t = (text or "").lower()
-    if any(w in t for w in ("hi", "hello", "hey", "namaste")):
-        return "greet"
-    if any(w in t for w in ("bye", "gn", "good night", "chal")):
-        return "bye"
-    if any(w in t for w in ("name", "naam", "date", "tarik", "kaun", "kyu", "kaise", "kkrh")):
-        return "think"
-    return "happy"
-
-
-def _smart_fallback(text: str, user_name: str, last_reply: str, reason: str = "") -> str:
+def _natural_fallback(text: str, user_name: str, last_reply: str, reason: str = "") -> str:
     t = (text or "").lower().strip()
+
     if _is_name_question(t):
         reply = user_name
     elif _is_date_question(t):
-        reply = f"Aaj {_now_ist_str()} hai."
+        reply = f"Aaj {_now_ist_str()} hai 🗓️"
+    elif "bot" in t:
+        reply = "Oye main bot nahi hoon, main Gemini hoon 😒 Dobara bot mat bolna."
+    elif any(k in t for k in ("gaali", "chutiya", "gandu", "pagal", "bakwas", "stupid", "idiot")):
+        reply = random.choice([
+            "Zabaan sambhal ke baat kar, dimaag mat kharab kar mera 😤",
+            "Haan bas yahi aata hai tujhe? Thoda tameez se bol 😒",
+            "Zyada hawa mein mat ud, warna seedha ignore karungi.",
+        ])
+    elif any(k in t for k in ("khana", "kha liya", "kya khaya")):
+        reply = "Haan kha liya, tumne khaya kya? 😌"
     elif any(k in t for k in ("kya kar", "kkrh", "doing")):
-        reply = f"Bas {user_name}, group sambhal rahi hoon. Tum batao kya chal raha hai?"
+        reply = "Kuch khaas nahi, bas tumse hi baat kar rahi hoon 👀 Tum batao?"
+    elif any(k in t for k in ("woh din", "wo din", "yaad hai", "mast tha")):
+        reply = "Kaun sa din bhai, thoda context to de 👀"
     elif "kaisi" in t or "kaise" in t:
-        reply = f"Main badhiya hoon {user_name}, tum sunao?"
-    elif any(k in t for k in ("hello", "hi", "hey")):
-        reply = f"Hey {user_name}! Kya haal hai?"
+        reply = "Badhiya, tu suna kya chal raha hai? ✨"
+    elif any(k in t for k in ("hi", "hello", "hey", "hlo")):
+        reply = "Haan bol, kya scene hai? 👋"
     else:
-        choices = [
-            f"Sun rahi hoon {user_name}, abhi AI server se live jawab nahi aa paaya — thodi der mein try karna.",
-            f"Hmm {user_name}, abhi response engine busy hai, ek baar aur puch ke dekho.",
-            f"Main yahin hoon {user_name}, bas abhi Gemini API connect nahi ho pa rahi.",
+        pool = [
+            "Ek sec, line thodi atak gayi — dubara bol na 👀",
+            "Hmm suna maine, par abhi dimaag sync nahi ho pa raha.",
+            "Ruko ek minute, thoda delay chal raha hai.",
         ]
-        reply = random.choice(choices)
-
-    if reply == last_reply and not (_is_name_question(t) or _is_date_question(t)):
-        reply = f"{reply} ✨"
+        reply = random.choice(pool)
+        if reply == last_reply:
+            reply = "Abhi thoda issue aa raha hai, ek baar aur try kar 😒"
 
     if _debug_enabled() and reason:
-        return f"{reply}\n[AI_DEBUG: {reason}]"
+        return f"{reply}\n[debug: {reason}]"
     return reply
 
 
@@ -157,9 +158,9 @@ async def _call_gemini_model(
         "system_instruction": {"parts": [{"text": system_text}]},
         "contents": contents,
         "generationConfig": {
-            "temperature": 0.85,
+            "temperature": 0.95,
             "topP": 0.95,
-            "maxOutputTokens": 400,
+            "maxOutputTokens": 700,
         },
     }
 
@@ -182,13 +183,13 @@ async def _call_gemini_model(
                 err_body = (await resp.text())[:180]
                 reason = f"{model}:HTTP_{resp.status}:{err_body}"
                 if resp.status in (429, 500, 502, 503, 504) and attempt == 0:
-                    await asyncio.sleep(1.2)
+                    await asyncio.sleep(1.0)
                     continue
                 return None, reason
         except Exception as exc:
             reason = f"{model}:EXC:{type(exc).__name__}"
             if attempt == 0:
-                await asyncio.sleep(0.8)
+                await asyncio.sleep(0.7)
                 continue
             return None, reason
 
@@ -204,8 +205,10 @@ async def _ask_gemini(
 ) -> tuple[str | None, str]:
     api_key = _get_api_key()
     if not api_key:
+        LOGGER.error("Gemini API error: missing_GEMINI_API_KEY")
         return None, "missing_GEMINI_API_KEY"
     if aiohttp is None:
+        LOGGER.error("Gemini API error: missing_aiohttp")
         return None, "missing_aiohttp"
 
     key = (chat_id, user_id)
@@ -216,22 +219,19 @@ async def _ask_gemini(
     session_data["name"] = user_name
     session_data["updated"] = time.monotonic()
 
-    if reply_context:
-        enriched_prompt = f"[Replied message: {reply_context[:250]}]\nUser ({user_name}): {prompt}"
-    else:
-        enriched_prompt = f"User ({user_name}): {prompt}"
+    enriched = f"[Replied: {reply_context[:250]}]\n{prompt}" if reply_context else prompt
 
     history: list[dict] = session_data["history"]
     contents = list(history)
-    contents.append({"role": "user", "parts": [{"text": enriched_prompt}]})
+    contents.append({"role": "user", "parts": [{"text": enriched}]})
 
     dynamic_system = (
-        f"{FEMALE_SYSTEM_PROMPT} Current user name is '{user_name}'. "
-        f"Current date/time is '{_now_ist_str()}'. "
-        "Agar user apna naam puche to seedha aur clean sirf yahi naam batao."
+        f"{SYSTEM_PROMPT} "
+        f"Current IST date/time: {_now_ist_str()}. "
+        f"User's name (only reveal if asked): {user_name}."
     )
 
-    timeout = aiohttp.ClientTimeout(total=20, connect=6)
+    timeout = aiohttp.ClientTimeout(total=22, connect=6)
     last_reason = "unknown"
     async with aiohttp.ClientSession(timeout=timeout) as session:
         for model in MODELS:
@@ -239,9 +239,9 @@ async def _ask_gemini(
                 session, api_key, model, dynamic_system, contents
             )
             if reply:
-                history.append({"role": "user", "parts": [{"text": enriched_prompt}]})
+                history.append({"role": "user", "parts": [{"text": enriched}]})
                 history.append({"role": "model", "parts": [{"text": reply}]})
-                session_data["history"] = history[-18:]
+                session_data["history"] = history[-20:]
                 session_data["last_reply"] = reply
                 return reply, "ok"
             last_reason = reason
@@ -298,15 +298,14 @@ async def _get_pack_sticker_ids(client, pack_name: str) -> list[str]:
         return []
 
 
-async def _maybe_send_sticker(client, message: Message, raw_text: str) -> None:
-    mood = _pick_sticker_mood(raw_text)
+async def _send_reply_sticker(client, message: Message, mood: str = "happy") -> None:
     ids: list[str] = list(MOOD_STICKERS.get(mood) or [])
-
     if not ids:
         for pack_name in STICKER_PACK_NAMES.get(mood) or []:
             ids.extend(await _get_pack_sticker_ids(client, pack_name))
 
-    if not ids or random.random() > STICKER_CHANCE:
+    if not ids:
+        LOGGER.warning("No sticker file_ids available for mood=%s", mood)
         return
 
     try:
@@ -319,6 +318,19 @@ async def _maybe_send_sticker(client, message: Message, raw_text: str) -> None:
         LOGGER.warning("Sticker send failed: %s", exc)
 
 
+# Sirf sticker aane par sticker se reply
+@app.on_message(filters.sticker & ~BANNED_USERS)
+async def ai_sticker_handler(client, message: Message):
+    if not message.from_user or message.from_user.is_bot:
+        return
+    if not await _is_bot_addressed(client, message):
+        return
+
+    mood = random.choice(("happy", "greet", "think"))
+    await _send_reply_sticker(client, message, mood=mood)
+
+
+# Text aane par sirf text reply (random sticker nahi)
 @app.on_message(filters.text & ~filters.command([]) & ~BANNED_USERS)
 async def ai_chat_handler(client, message: Message):
     if not message.from_user or message.from_user.is_bot:
@@ -361,10 +373,9 @@ async def ai_chat_handler(client, message: Message):
     last_reply = (CHAT_SESSIONS.get(key) or {}).get("last_reply", "")
 
     if not reply:
-        reply = _smart_fallback(raw_text, user_name, last_reply, reason)
+        reply = _natural_fallback(raw_text, user_name, last_reply, reason)
         CHAT_SESSIONS.setdefault(
             key, {"name": user_name, "history": [], "last_reply": "", "updated": time.monotonic()}
         )["last_reply"] = reply
 
     await message.reply_text(reply)
-    await _maybe_send_sticker(client, message, raw_text)
