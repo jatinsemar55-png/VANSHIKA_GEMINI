@@ -1,9 +1,7 @@
 import io
 import os
 import random
-import tempfile
 import textwrap
-from typing import Optional
 
 from PIL import Image, ImageDraw, ImageFont
 from pyrogram import filters
@@ -11,7 +9,6 @@ from pyrogram.types import Message
 
 from VanshikaMusic import app
 
-# Exact 7 color palettes: (name, bg_rgba, border_rgba, text_rgba)
 SEVEN_COLORS = [
     ("Red", (215, 48, 64, 255), (255, 130, 145, 255), (255, 255, 255, 255)),
     ("Orange", (235, 110, 32, 255), (255, 185, 110, 255), (255, 255, 255, 255)),
@@ -39,19 +36,18 @@ def _load_font(size: int) -> ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
-def _render_text_sticker_webp(title: str, body: str) -> bytes:
-    size = 512
+def _render_text_sticker_bytes(title: str, body: str) -> bytes:
     _, bg, border, fg = random.choice(SEVEN_COLORS)
 
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    # Keep within Telegram's 512x512 sticker bounds
+    width, height = 512, 512
+    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    # Rounded card background
     pad = 24
-    radius = 44
     draw.rounded_rectangle(
-        (pad, pad, size - pad, size - pad),
-        radius=radius,
+        (pad, pad, width - pad, height - pad),
+        radius=44,
         fill=bg,
         outline=border,
         width=6,
@@ -64,18 +60,21 @@ def _render_text_sticker_webp(title: str, body: str) -> bytes:
     clean_body = " ".join((body or "").strip().split())[:220]
 
     draw.text((52, 52), clean_title, font=title_font, fill=fg)
-    draw.line((52, 98, size - 52, 98), fill=border, width=3)
+    draw.line((52, 98, width - 52, 98), fill=border, width=3)
 
-    wrapped = textwrap.fill(clean_body, width=22)
-    lines = wrapped.splitlines()[:7]
+    lines = textwrap.fill(clean_body, width=22).splitlines()[:7]
     y = 122
     for line in lines:
         draw.text((52, y), line, font=body_font, fill=fg)
         y += 46
 
-    buf = io.BytesIO()
-    img.save(buf, format="WEBP", lossless=False, quality=85, method=2)
-    return buf.getvalue()
+    for quality in (75, 55, 35):
+        buf = io.BytesIO()
+        img.save(buf, format="WEBP", lossless=False, quality=quality, method=4)
+        data = buf.getvalue()
+        if len(data) <= 500 * 1024:
+            return data
+    return data
 
 
 @app.on_message(filters.command("s"))
@@ -94,17 +93,14 @@ async def sticker_quote_cmd(_, message: Message):
         else (target.chat.title if target.chat else "User")
     )
 
-    webp_bytes = _render_text_sticker_webp(title, body)
-
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".webp") as tmp:
-        tmp.write(webp_bytes)
-        path = tmp.name
+    sticker_io = io.BytesIO(_render_text_sticker_bytes(title, body))
+    sticker_io.name = "quote_sticker.webp"
 
     try:
-        await message.reply_sticker(path, quote=True)
-    finally:
+        await message.reply_sticker(sticker_io, quote=True)
+    except Exception as exc:
+        sticker_io.seek(0)
         try:
-            if os.path.exists(path):
-                os.remove(path)
+            await message.reply_photo(sticker_io, caption=f"{title}: {body[:120]}", quote=True)
         except Exception:
-            pass
+            await message.reply_text(f"Sticker error: {type(exc).__name__}: {str(exc)[:120]}", quote=True)
