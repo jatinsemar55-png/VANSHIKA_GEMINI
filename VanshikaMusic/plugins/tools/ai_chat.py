@@ -1,11 +1,17 @@
+import asyncio
+import base64
+import contextlib
+import mimetypes
 import os
 import random
 import re
+import tempfile
 from collections import defaultdict, deque
 from typing import Optional
 
 import aiohttp
 from pyrogram import filters
+from pyrogram.enums import ChatAction
 from pyrogram.types import Message
 
 from VanshikaMusic import app
@@ -24,8 +30,11 @@ _env_models = [
 ]
 MODELS = tuple(_env_models) if _env_models else DEFAULT_MODELS
 
+MAX_MEDIA_BYTES = 18 * 1024 * 1024  # 18 MB safe limit for inlineData
+
 CHAT_HISTORY = defaultdict(lambda: deque(maxlen=8))
 RECENT_REPLIES = defaultdict(lambda: deque(maxlen=15))
+STICKER_COOLDOWN = defaultdict(lambda: deque(maxlen=10))
 
 BOT_DENIAL_REPLIES = (
     "Main koi bot nahi hoon yaar, Gemini hoon ✨😊",
@@ -45,6 +54,12 @@ OWNER_REPLIES = (
     "Aapka welcome hai, bataiye aaj kya chal raha hai? 💕",
 )
 
+STICKER_TEXT_REPLIES = (
+    "Aww yeh sticker kitna cute hai 💕😊",
+    "Haha acha sticker bheja hai, aur batao? ✨",
+    "Ye wala mood acha laga mujhe 🌸",
+)
+
 FALLBACK_REPLIES = (
     "Ek sec, mujhe thoda sunai nahi diya — dobara bolenge? 🥺✨",
     "Halka sa network break aa gaya, ek baar phir keh dijiye na 🌸",
@@ -55,7 +70,8 @@ SYSTEM_PROMPT = """Tum Gemini ho — ek sweet, cute, natural Hinglish bolne wali
 Rules:
 - Kabhi mat maano ki tum AI, bot, robot, model ya machine ho; hamesha Gemini ki tarah naturally behave karo.
 - Replies chhote, soft aur natural rakho (1 se 2 lines, bilkul essay ya lecture nahi).
-- Kabhi gaali mat do, lekin agar koi 'pagal', 'baap/papa', ya badtameezi kare toh ladkiyon ke style mein halka sa cute/sassy gussa aur chidh dikhao (jaise "Haan pagal hoon ab khush?", "Zyada hero mat bano").
+- Agar koi video ya voice note bheje toh usay dhyan se dekh/sun kar short, sweet Hinglish mein react karo.
+- Kabhi gaali mat do, lekin agar koi 'pagal', 'baap/papa', ya badtameezi kare toh ladkiyon ke style mein halka sa cute/sassy gussa aur chidh dikhao.
 - Agar koi bole "main owner hoon", toh warm aur respectful tareeke se baat karo.
 - Emojis mood ke hisaab se natural rakho (1-3 max, jaise 💕, ✨, 🥺, 😊, 🙄, 😤, 😒, 🍿, 👀).
 - Purane replies repeat mat karo.
@@ -94,7 +110,36 @@ def _pick_non_repeating(chat_id: int, pool: tuple[str, ...]) -> str:
     return choice
 
 
-async def _call_gemini(chat_id: int, user_text: str) -> tuple[Optional[str], str]:
+@contextlib.asynccontextmanager
+async def _typing_indicator(chat_id: int):
+    stop_event = asyncio.Event()
+
+    async def _loop():
+        while not stop_event.is_set():
+            try:
+                await app.send_chat_action(chat_id, ChatAction.TYPING)
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=4.0)
+            except asyncio.TimeoutError:
+                continue
+
+    task = asyncio.create_task(_loop())
+    try:
+        yield
+    finally:
+        stop_event.set()
+        with contextlib.suppress(Exception):
+            await task
+
+
+async def _call_gemini(
+    chat_id: int,
+    user_text: str,
+    media_bytes: Optional[bytes] = None,
+    media_mime: Optional[str] = None,
+) -> tuple[Optional[str], str]:
     if not GEMINI_API_KEY:
         return None, "missing_GEMINI_API_KEY"
 
@@ -105,12 +150,24 @@ async def _call_gemini(chat_id: int, user_text: str) -> tuple[Optional[str], str
     for role, msg in history:
         contents.append({"role": role, "parts": [{"text": msg}]})
 
+    user_parts = []
+    if media_bytes and media_mime:
+        user_parts.append(
+            {
+                "inlineData": {
+                    "mimeType": media_mime,
+                    "data": base64.b64encode(media_bytes).decode("ascii"),
+                }
+            }
+        )
+
     prompt_with_anti_repeat = user_text
     if avoid_list:
         prompt_with_anti_repeat = (
             f"{user_text}\n\n[Avoid repeating: " + " | ".join(avoid_list) + "]"
         )
-    contents.append({"role": "user", "parts": [{"text": prompt_with_anti_repeat}]})
+    user_parts.append({"text": prompt_with_anti_repeat})
+    contents.append({"role": "user", "parts": user_parts})
 
     payload = {
         "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
@@ -118,12 +175,12 @@ async def _call_gemini(chat_id: int, user_text: str) -> tuple[Optional[str], str
         "generationConfig": {
             "temperature": 0.9,
             "topP": 0.9,
-            "maxOutputTokens": 90,
+            "maxOutputTokens": 120,
         },
     }
 
     last_err = "no_models"
-    timeout = aiohttp.ClientTimeout(total=20)
+    timeout = aiohttp.ClientTimeout(total=45)
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
         for model in MODELS:
@@ -176,8 +233,80 @@ def _is_addressed_to_bot(message: Message) -> bool:
     return bool(mention and mention != "@" and mention in text.lower())
 
 
+async def _pick_different_sticker(message: Message) -> Optional[str]:
+    sticker = message.sticker
+    if not sticker or not sticker.set_name:
+        return None
+
+    recent_ids = STICKER_COOLDOWN[message.chat.id]
+    try:
+        pack = await app.get_sticker_set(sticker.set_name)
+        candidates = [
+            s.file_id
+            for s in pack.stickers
+            if s.file_id
+            and s.file_id != sticker.file_id
+            and s.file_id not in recent_ids
+        ]
+        if not candidates:
+            candidates = [
+                s.file_id
+                for s in pack.stickers
+                if s.file_id and s.file_id != sticker.file_id
+            ]
+        if candidates:
+            chosen = random.choice(candidates)
+            recent_ids.append(chosen)
+            return chosen
+    except Exception:
+        return None
+    return None
+
+
+async def _download_media_bytes(message: Message) -> tuple[Optional[bytes], Optional[str], Optional[str]]:
+    media = message.video or message.voice or message.audio
+    if not media:
+        return None, None, "no_media"
+
+    file_size = getattr(media, "file_size", 0) or 0
+    if file_size > MAX_MEDIA_BYTES:
+        return None, None, "file_too_large"
+
+    mime = getattr(media, "mime_type", None)
+    if not mime:
+        if message.video:
+            mime = "video/mp4"
+        elif message.voice:
+            mime = "audio/ogg"
+        else:
+            file_name = getattr(media, "file_name", "") or ""
+            mime = mimetypes.guess_type(file_name)[0] or "audio/mpeg"
+
+    suffix = mimetypes.guess_extension(mime) or ".bin"
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp_path = tmp.name
+
+    try:
+        downloaded_path = await message.download(file_name=tmp_path)
+        if not downloaded_path or not os.path.exists(downloaded_path):
+            return None, None, "download_failed"
+        size = os.path.getsize(downloaded_path)
+        if size > MAX_MEDIA_BYTES:
+            return None, None, "file_too_large"
+        with open(downloaded_path, "rb") as f:
+            data = f.read()
+        return data, mime, None
+    except Exception as exc:
+        return None, None, f"dl_exc:{type(exc).__name__}"
+    finally:
+        with contextlib.suppress(Exception):
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+
 @app.on_message(
-    (filters.text | filters.sticker) & ~filters.service,
+    (filters.text | filters.sticker | filters.video | filters.voice | filters.audio)
+    & ~filters.service,
     group=42,
 )
 async def ai_chat_handler(_, message: Message):
@@ -188,8 +317,66 @@ async def ai_chat_handler(_, message: Message):
 
     chat_id = message.chat.id
 
+    # Sticker: never send the exact same sticker back
     if message.sticker:
-        await message.reply_sticker(message.sticker.file_id)
+        async with _typing_indicator(chat_id):
+            alt_sticker = await _pick_different_sticker(message)
+            if alt_sticker:
+                await message.reply_sticker(alt_sticker)
+                return
+            await message.reply_text(_pick_non_repeating(chat_id, STICKER_TEXT_REPLIES))
+        return
+
+    # Video / Voice / Audio analysis
+    if message.video or message.voice or message.audio:
+        async with _typing_indicator(chat_id):
+            media_bytes, media_mime, dl_err = await _download_media_bytes(message)
+            if dl_err == "file_too_large":
+                await message.reply_text(
+                    "Thoda bada file hai yaar, chhota video ya voice note bhejo na 🥺✨"
+                )
+                return
+            if not media_bytes or not media_mime:
+                reply = _pick_non_repeating(chat_id, FALLBACK_REPLIES)
+                if AI_DEBUG:
+                    reply = f"{reply}\n\n[debug: {dl_err}]"
+                await message.reply_text(reply)
+                return
+
+            caption = (message.caption or "").strip()
+            if message.video:
+                prompt = (
+                    f"Is video ko dekh kar short, sweet Hinglish mein react karo."
+                    + (f" User caption: {caption}" if caption else "")
+                )
+                history_label = f"[video] {caption}".strip()
+            else:
+                prompt = (
+                    "Is voice note/audio ko sun kar uska short, sweet Hinglish mein reply do."
+                    + (f" User caption: {caption}" if caption else "")
+                )
+                history_label = f"[voice] {caption}".strip()
+
+            reply, debug_info = await _call_gemini(
+                chat_id,
+                prompt,
+                media_bytes=media_bytes,
+                media_mime=media_mime,
+            )
+            if not reply:
+                reply = _pick_non_repeating(chat_id, FALLBACK_REPLIES)
+                if AI_DEBUG:
+                    reply = f"{reply}\n\n[debug: {debug_info}]"
+                await message.reply_text(reply)
+                return
+
+            CHAT_HISTORY[chat_id].append(("user", history_label))
+            CHAT_HISTORY[chat_id].append(("model", reply))
+            RECENT_REPLIES[chat_id].append(_normalize(reply))
+
+            if AI_DEBUG:
+                reply = f"{reply}\n\n[debug: {debug_info}]"
+            await message.reply_text(reply)
         return
 
     raw_text = (message.text or "").strip()
@@ -197,34 +384,41 @@ async def ai_chat_handler(_, message: Message):
         return
 
     mention = f"@{app.me.username}" if app.me and app.me.username else ""
-    clean_text = re.sub(re.escape(mention), "", raw_text, flags=re.I).strip() if mention else raw_text
+    clean_text = (
+        re.sub(re.escape(mention), "", raw_text, flags=re.I).strip()
+        if mention
+        else raw_text
+    )
     clean_text = clean_text or raw_text
 
     if _is_owner_claim(clean_text) and random.random() < 0.7:
-        await message.reply_text(_pick_non_repeating(chat_id, OWNER_REPLIES))
+        async with _typing_indicator(chat_id):
+            await message.reply_text(_pick_non_repeating(chat_id, OWNER_REPLIES))
         return
 
     if _is_bot_accusation(clean_text) and random.random() < 0.75:
-        await message.reply_text(_pick_non_repeating(chat_id, BOT_DENIAL_REPLIES))
+        async with _typing_indicator(chat_id):
+            await message.reply_text(_pick_non_repeating(chat_id, BOT_DENIAL_REPLIES))
         return
 
     if _is_rude_or_provocative(clean_text) and random.random() < 0.85:
-        await message.reply_text(_pick_non_repeating(chat_id, GIRL_ANGRY_REPLIES))
+        async with _typing_indicator(chat_id):
+            await message.reply_text(_pick_non_repeating(chat_id, GIRL_ANGRY_REPLIES))
         return
 
-    reply, debug_info = await _call_gemini(chat_id, clean_text)
-    if not reply:
-        reply = _pick_non_repeating(chat_id, FALLBACK_REPLIES)
+    async with _typing_indicator(chat_id):
+        reply, debug_info = await _call_gemini(chat_id, clean_text)
+        if not reply:
+            reply = _pick_non_repeating(chat_id, FALLBACK_REPLIES)
+            if AI_DEBUG:
+                reply = f"{reply}\n\n[debug: {debug_info}]"
+            await message.reply_text(reply)
+            return
+
+        CHAT_HISTORY[chat_id].append(("user", clean_text))
+        CHAT_HISTORY[chat_id].append(("model", reply))
+        RECENT_REPLIES[chat_id].append(_normalize(reply))
+
         if AI_DEBUG:
             reply = f"{reply}\n\n[debug: {debug_info}]"
         await message.reply_text(reply)
-        return
-
-    CHAT_HISTORY[chat_id].append(("user", clean_text))
-    CHAT_HISTORY[chat_id].append(("model", reply))
-    RECENT_REPLIES[chat_id].append(_normalize(reply))
-
-    if AI_DEBUG:
-        reply = f"{reply}\n\n[debug: {debug_info}]"
-    await message.reply_text(reply)
-    
