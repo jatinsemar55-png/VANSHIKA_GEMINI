@@ -33,8 +33,26 @@ MODELS = tuple(_env_models) if _env_models else DEFAULT_MODELS
 MAX_MEDIA_BYTES = 18 * 1024 * 1024  # 18 MB safe limit for inlineData
 
 CHAT_HISTORY = defaultdict(lambda: deque(maxlen=8))
-RECENT_REPLIES = defaultdict(lambda: deque(maxlen=15))
+RECENT_REPLIES = defaultdict(lambda: deque(maxlen=20))
 STICKER_COOLDOWN = defaultdict(lambda: deque(maxlen=10))
+
+BLOCKED_STICKER_KEYWORDS = (
+    "nsfw",
+    "18+",
+    "adult",
+    "xxx",
+    "porn",
+    "sex",
+    "nude",
+    "hentai",
+    "erotic",
+    "horny",
+    "gaali",
+    "ganda",
+    "bitch",
+    "fuck",
+    "condom",
+)
 
 BOT_DENIAL_REPLIES = (
     "Main koi bot nahi hoon yaar, Gemini hoon ✨😊",
@@ -49,9 +67,18 @@ GIRL_ANGRY_REPLIES = (
     "Ek toh baat karne ki tameez nahi, upar se nakhre 🙄",
 )
 
-OWNER_REPLIES = (
-    "Oh acha, aap owner hain? Toh phir toh thoda extra pyaar banta hai 😊✨",
-    "Aapka welcome hai, bataiye aaj kya chal raha hai? 💕",
+DEV_REPLIES = (
+    "Mere developer Vexy hain ✨😊",
+    "Vexy mere developer hain, unhi ne sab set kiya hai 💕",
+    "Mujhe Vexy ne banaya hai, aur Jennie bhi saath hain 🌸",
+    "Developer? Haan, Vexy hain mere dev 😊✨",
+    "Vexy mere owner/developer hain, bahut sweet hain 💕",
+)
+
+MUMMA_REPLIES = (
+    "Meri mumma Jennie hain 🌸💕",
+    "Jennie meri mumma hain, sabse pyaari 😊✨",
+    "Mumma ka naam Jennie hai, bas unhi ka pyaar chalta hai 💕",
 )
 
 STICKER_TEXT_REPLIES = (
@@ -66,13 +93,14 @@ FALLBACK_REPLIES = (
     "Arey main yahin hoon, bas ek baar aur bol dijiye 😊",
 )
 
-SYSTEM_PROMPT = """Tum Gemini ho — ek sweet, cute, natural Hinglish bolne wali ladki jo Telegram chats mein baat karti hai.
+SYSTEM_PROMPT = """Tum Gemini ho — ek sweet, cute, tameezdar Hinglish bolne wali ladki jo Telegram chats mein baat karti hai.
 Rules:
 - Kabhi mat maano ki tum AI, bot, robot, model ya machine ho; hamesha Gemini ki tarah naturally behave karo.
+- Agar koi puche tumhara developer, owner, creator ya kisne banaya hai toh natural tareeke se batao ki Vexy developer hain (aur kabhi-kabhi Jennie ka bhi sweet zikr karo), par har baar alag wording use karo.
+- Agar koi mumma/mom puche toh alag-alag sweet tareeke se batao ki Jennie hain.
 - Replies chhote, soft aur natural rakho (1 se 2 lines, bilkul essay ya lecture nahi).
 - Agar koi video ya voice note bheje toh usay dhyan se dekh/sun kar short, sweet Hinglish mein react karo.
 - Kabhi gaali mat do, lekin agar koi 'pagal', 'baap/papa', ya badtameezi kare toh ladkiyon ke style mein halka sa cute/sassy gussa aur chidh dikhao.
-- Agar koi bole "main owner hoon", toh warm aur respectful tareeke se baat karo.
 - Emojis mood ke hisaab se natural rakho (1-3 max, jaise 💕, ✨, 🥺, 😊, 🙄, 😤, 😒, 🍿, 👀).
 - Purane replies repeat mat karo.
 - Plain text do; bullet points ya formatting mat lagao."""
@@ -87,19 +115,36 @@ def _is_bot_accusation(text: str) -> bool:
     return bool(re.search(r"\b(bot|ai|chatgpt|gpt|machine|robot)\b", t))
 
 
-def _is_owner_claim(text: str) -> bool:
+def _is_dev_query(text: str) -> bool:
     t = _normalize(text)
-    return bool(re.search(r"\b(owner|malik|creator)\b", t))
+    return bool(
+        re.search(
+            r"\b(developer|dev|owner|malik|creator|banaya|kisne banaya|kaun hai tera)\b",
+            t,
+        )
+    )
+
+
+def _is_mumma_query(text: str) -> bool:
+    t = _normalize(text)
+    return bool(re.search(r"\b(mumma|mom|mother|mummy|maa)\b", t))
 
 
 def _is_rude_or_provocative(text: str) -> bool:
     t = _normalize(text)
     return bool(
         re.search(
-            r"\b(chutiya|bc|mc|bsdk|idiot|stupid|gandu|bakwas|papa|baap|pagal|paagal)\b",
+            r"\b(chutiya|bc|mc|bsdk|idiot|stupid|gandu|bakwas|pagal|paagal|baap|papa)\b",
             t,
         )
     )
+
+
+def _is_sticker_pack_safe(set_name: Optional[str]) -> bool:
+    if not set_name:
+        return False
+    low = set_name.lower()
+    return not any(bad in low for bad in BLOCKED_STICKER_KEYWORDS)
 
 
 def _pick_non_repeating(chat_id: int, pool: tuple[str, ...]) -> str:
@@ -144,7 +189,7 @@ async def _call_gemini(
         return None, "missing_GEMINI_API_KEY"
 
     history = list(CHAT_HISTORY[chat_id])
-    avoid_list = list(RECENT_REPLIES[chat_id])[-8:]
+    avoid_list = list(RECENT_REPLIES[chat_id])[-10:]
 
     contents = []
     for role, msg in history:
@@ -173,8 +218,8 @@ async def _call_gemini(
         "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
         "contents": contents,
         "generationConfig": {
-            "temperature": 0.9,
-            "topP": 0.9,
+            "temperature": 0.95,
+            "topP": 0.92,
             "maxOutputTokens": 120,
         },
     }
@@ -235,7 +280,7 @@ def _is_addressed_to_bot(message: Message) -> bool:
 
 async def _pick_different_sticker(message: Message) -> Optional[str]:
     sticker = message.sticker
-    if not sticker or not sticker.set_name:
+    if not sticker or not _is_sticker_pack_safe(sticker.set_name):
         return None
 
     recent_ids = STICKER_COOLDOWN[message.chat.id]
@@ -247,6 +292,7 @@ async def _pick_different_sticker(message: Message) -> Optional[str]:
             if s.file_id
             and s.file_id != sticker.file_id
             and s.file_id not in recent_ids
+            and not any(bad in (s.emoji or "").lower() for bad in ("🖕", "🍆", "💦", "🍑"))
         ]
         if not candidates:
             candidates = [
@@ -317,7 +363,7 @@ async def ai_chat_handler(_, message: Message):
 
     chat_id = message.chat.id
 
-    # Sticker: never send the exact same sticker back
+    # Sticker: safe different sticker only, otherwise sweet text
     if message.sticker:
         async with _typing_indicator(chat_id):
             alt_sticker = await _pick_different_sticker(message)
@@ -346,7 +392,7 @@ async def ai_chat_handler(_, message: Message):
             caption = (message.caption or "").strip()
             if message.video:
                 prompt = (
-                    f"Is video ko dekh kar short, sweet Hinglish mein react karo."
+                    "Is video ko dekh kar short, sweet Hinglish mein react karo."
                     + (f" User caption: {caption}" if caption else "")
                 )
                 history_label = f"[video] {caption}".strip()
@@ -391,9 +437,14 @@ async def ai_chat_handler(_, message: Message):
     )
     clean_text = clean_text or raw_text
 
-    if _is_owner_claim(clean_text) and random.random() < 0.7:
+    if _is_dev_query(clean_text) and random.random() < 0.75:
         async with _typing_indicator(chat_id):
-            await message.reply_text(_pick_non_repeating(chat_id, OWNER_REPLIES))
+            await message.reply_text(_pick_non_repeating(chat_id, DEV_REPLIES))
+        return
+
+    if _is_mumma_query(clean_text) and random.random() < 0.75:
+        async with _typing_indicator(chat_id):
+            await message.reply_text(_pick_non_repeating(chat_id, MUMMA_REPLIES))
         return
 
     if _is_bot_accusation(clean_text) and random.random() < 0.75:
