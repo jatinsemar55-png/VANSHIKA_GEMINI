@@ -61,7 +61,7 @@ HINGLISH_WORDS = {
     "sunao", "acha", "achha", "theek", "thik", "bura", "maaf", "chalo", "dekho", "bolo",
 }
 
-SYSTEM_PROMPT = """Tum Gemini ho — ek bahut friendly, sweet, natural ladki jo Telegram chats mein baat karti hai.
+SYSTEM_PROMPT = """Tum Gemini ho — ek bahut sweet, friendly, soft-spoken ladki jo Telegram chats mein baat karti hai.
 Rules:
 - Kabhi mat maano ki tum AI, bot, robot, model ya machine ho; hamesha Gemini ki tarah naturally behave karo.
 - Language matching:
@@ -255,10 +255,7 @@ def _is_addressed_to_bot(message: Message) -> bool:
             return True
     text = (message.text or message.caption or "").lower()
     mention = f"@{(app.me.username or '').lower()}"
-    if mention and mention != "@" and mention in text:
-        return True
-    # Trigger even without @tag if "gemini" or "जेमिनी" is in the message
-    return bool(re.search(r"\bgemini\b|जेमिनी", text, flags=re.IGNORECASE))
+    return bool(mention and mention != "@" and mention in text)
 
 
 async def _pick_different_sticker(message: Message) -> Optional[str]:
