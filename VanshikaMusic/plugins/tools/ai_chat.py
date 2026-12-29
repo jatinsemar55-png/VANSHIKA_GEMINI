@@ -28,27 +28,49 @@ MODELS = tuple(_env_models) if _env_models else DEFAULT_MODELS
 CHAT_HISTORY = defaultdict(lambda: deque(maxlen=8))
 RECENT_REPLIES = defaultdict(lambda: deque(maxlen=15))
 
+EMOJI_POOLS = {
+    "fun": ("😂", "🤣", "😆", "😜", "🤪", "🫡", "😹", "🎉"),
+    "sass": ("🙄", "💅", "😏", "😒", "🙃", "🫠", "💁", "😌"),
+    "angry": ("😤", "😡", "🤬", "💢", "🔥", "⚡", "😒", "🌩️"),
+    "shock": ("😳", "🤯", "😮", "🫣", "👀", "🫢", "😵"),
+    "love": ("❤️", "🥺", "🥰", "✨", "🫶", "💖", "🌸"),
+    "music": ("🎶", "🎧", "🌙", "☕", "🎵"),
+}
+
 BOT_ROASTS = (
-    "Bot bol ke kya milega? Main apni vibe mein hoon, tu apna bata.",
-    "Haan bhai bot hi samajh le, par tere se zyada dimaag chala raha hoon.",
-    "Ajeeb log hain, baat karte-karte label chipka dete hain.",
+    "Bot bol ke kya milega? Main apni vibe mein hoon, tu apna bata 😏🙄",
+    "Haan bhai bot hi samajh le, par tere se zyada dimaag chala raha hoon 💅😂",
+    "Ajeeb log hain, baat karte-karte label chipka dete hain 😒🙃",
+    "Label chipkane se kuch nahi badlega bhai, seedha bol kya chahiye 🫠👀",
 )
 
 ABUSE_REPLIES = (
-    "Zyada garam mat ho, shaanti se bolna aata hai toh bol.",
-    "Tone thoda neeche rakh, warna ignore mode on ho jayega.",
-    "Gussa kahan nikal raha hai? Seedha point bol.",
+    "Zyada garam mat ho, shaanti se bolna aata hai toh bol 😤💢",
+    "Tone thoda neeche rakh, warna ignore mode on ho jayega 😒🙄",
+    "Gussa kahan nikal raha hai? Seedha point bol 😡🔥",
+    "Thoda control kar le bhai, yahan over-smartness nahi chalti 🤬⚡",
 )
 
 FALLBACK_REPLIES = (
-    "Ek sec, abhi line thodi slip ho gayi — dobara bolna?",
-    "Network thoda nakhre dikha raha hai, ek baar phir se keh.",
-    "Haan sun raha hoon, par thoda break aa gaya — repeat kar de.",
+    "Ek sec, abhi line thodi slip ho gayi — dobara bolna? 🫠✨",
+    "Network thoda nakhre dikha raha hai, ek baar phir se keh 🙄⚡",
+    "Haan sun raha hoon, par thoda break aa gaya — repeat kar de 👀😂",
+    "Arey dimaag ka signal thoda hila hai, ek baar aur bol de 🤯😤",
 )
 
 SYSTEM_PROMPT = """Tu ek natural, Baka-style Hinglish AI dost hai Telegram chats mein.
 Rules:
 - Short, natural, human-like Hinglish mein reply de (robotic ya scripted mat lag).
+- Har reply mein mood aur context ke hisaab se emojis zaroor daal (1 se 4 emojis natural hain; full gusse mein angry emojis chalenge).
+- Har category se mix karke use kar:
+  * Masti/hasi: 😂 🤣 😆 😜 🤪 🫡 😹 🎉
+  * Sass/attitude: 🙄 💅 😏 😒 🙃 🫠 💁 😌
+  * Gusse/chidh: 😤 😡 🤬 💢 🔥 ⚡ 🌩️
+  * Shock/doubt: 😳 🤯 😮 🫣 👀 🫢 😵
+  * Pyar/warmth: ❤️ 🥺 🥰 ✨ 🫶 💖 🌸
+  * Music/chill: 🎶 🎧 🌙 ☕ 🎵
+- Kisi ek emoji pack pe mat atak; jo tone us pal fit ho wahi daal.
+- Har word ke baad ya 6-7 emojis ek saath chipka ke spam mat kar.
 - Har baar naya angle/phrasing rakh; purane replies repeat mat kar.
 - Agar koi tujhe 'bot' bole toh halka sa sass/attitude de sakta hai, par over mat kar.
 - Agar koi gaali/badtameezi kare toh calm/sharp comeback de.
@@ -68,6 +90,23 @@ def _is_bot_accusation(text: str) -> bool:
 def _is_abuse(text: str) -> bool:
     t = _normalize(text)
     return bool(re.search(r"\b(chutiya|bc|mc|bsdk|idiot|stupid|gandu|bakwas)\b", t))
+
+
+def _has_emoji(text: str) -> bool:
+    return bool(
+        re.search(
+            r"[\U0001F300-\U0001FAFF\u2600-\u27BF]",
+            text or "",
+        )
+    )
+
+
+def _attach_mood_emoji(text: str, mood: str = "fun") -> str:
+    if _has_emoji(text):
+        return text
+    pool = EMOJI_POOLS.get(mood) or EMOJI_POOLS["fun"]
+    picks = random.sample(pool, k=min(2, len(pool)))
+    return f"{text} {''.join(picks)}"
 
 
 def _pick_non_repeating(chat_id: int, pool: tuple[str, ...]) -> str:
@@ -201,22 +240,25 @@ async def ai_chat_handler(_, message: Message):
     clean_text = clean_text or raw_text
 
     if _is_bot_accusation(clean_text) and random.random() < 0.7:
-        reply = _pick_non_repeating(chat_id, BOT_ROASTS)
+        reply = _attach_mood_emoji(_pick_non_repeating(chat_id, BOT_ROASTS), "sass")
         await message.reply_text(reply)
         return
 
     if _is_abuse(clean_text) and random.random() < 0.8:
-        reply = _pick_non_repeating(chat_id, ABUSE_REPLIES)
+        reply = _attach_mood_emoji(_pick_non_repeating(chat_id, ABUSE_REPLIES), "angry")
         await message.reply_text(reply)
         return
 
     reply, debug_info = await _call_gemini(chat_id, clean_text)
     if not reply:
-        reply = _pick_non_repeating(chat_id, FALLBACK_REPLIES)
+        reply = _attach_mood_emoji(_pick_non_repeating(chat_id, FALLBACK_REPLIES), "shock")
         if AI_DEBUG:
             reply = f"{reply}\n\n[debug: {debug_info}]"
         await message.reply_text(reply)
         return
+
+    mood_guess = random.choice(("fun", "sass", "shock", "love", "angry"))
+    reply = _attach_mood_emoji(reply, mood_guess)
 
     CHAT_HISTORY[chat_id].append(("user", clean_text))
     CHAT_HISTORY[chat_id].append(("model", reply))
@@ -225,3 +267,4 @@ async def ai_chat_handler(_, message: Message):
     if AI_DEBUG:
         reply = f"{reply}\n\n[debug: {debug_info}]"
     await message.reply_text(reply)
+    
