@@ -1,7 +1,9 @@
+import asyncio
 import logging
 import os
 import random
 import time
+from datetime import datetime, timedelta, timezone
 from pyrogram import filters
 from pyrogram.enums import ChatAction, ChatType
 from pyrogram.types import Message
@@ -23,28 +25,51 @@ except Exception:
 
 MODELS = (
     "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
     "gemini-2.0-flash",
 )
+
+IST = timezone(timedelta(hours=5, minutes=30))
 
 # (chat_id, user_id) -> {"name": str, "history": list[dict], "last_reply": str, "updated": float}
 CHAT_SESSIONS: dict[tuple[int, int], dict] = {}
 
 FEMALE_SYSTEM_PROMPT = (
-    "Tum ek warm, natural, polite aur friendly female Telegram AI assistant ho. "
+    "Tum ek smart, natural, polite aur friendly female Telegram AI assistant ho. "
     "Hamesha Hinglish mein baat karo — bilkul robotic, basic ya repeat lines mat bolo. "
     "Jab koi apna naam puche to seedha aur clean naam batao. "
+    "Date, day ya time poochne par IST ke hisaab se bilkul sahi jawab do. "
     "Kabhi gaali mat do, rude mat bano, aur zaroorat se zyada lamba mat likho."
 )
 
-# Apne Telegram sticker pack ke file_id yahan daalo (optional)
+# Manual fallback file_ids (agar get_sticker_set available na ho)
 MOOD_STICKERS: dict[str, list[str]] = {
-    "greet": [],   # hi/hello/wave stickers
-    "happy": [],   # mast/chill/cute stickers
-    "think": [],   # name/question stickers
-    "bye": [],     # bye/goodnight stickers
+    "greet": [],
+    "happy": [],
+    "think": [],
+    "bye": [],
 }
 
-STICKER_CHANCE = 0.35  # Har reply ke saath spam na ho isliye ~35%
+# Tumhare 5 sticker packs (t.me/addstickers/<name>)
+STICKER_PACK_NAMES: dict[str, list[str]] = {
+    "greet": [
+        "Bubulovedudu_by_stickersthiefbot",
+    ],
+    "happy": [
+        "Bubududu85041_by_stickersthiefbot",
+        "Bubududu856_by_stickersthiefbot",
+        "user_8596784023_video_6_by_im_bakabot",
+    ],
+    "think": [
+        "Bubududu851_by_stickersthiefbot",
+    ],
+    "bye": [
+        "Bubulovedudu_by_stickersthiefbot",
+    ],
+}
+
+_PACK_FILE_IDS_CACHE: dict[str, list[str]] = {}
+STICKER_CHANCE = 0.5  # 0.0 se 1.0 ke beech
 
 
 def _get_api_key() -> str:
@@ -53,6 +78,11 @@ def _get_api_key() -> str:
 
 def _debug_enabled() -> bool:
     return (os.getenv("AI_DEBUG") or "").strip().lower() in ("1", "true", "yes")
+
+
+def _now_ist_str() -> str:
+    now = datetime.now(IST)
+    return now.strftime("%d %B %Y, %A, %I:%M %p IST")
 
 
 def _user_display_name(message: Message) -> str:
@@ -68,37 +98,43 @@ def _is_name_question(text: str) -> bool:
     return any(k in t for k in ("mera name", "mera naam", "name kya", "naam kya", "kaun hoon", "who am i"))
 
 
+def _is_date_question(text: str) -> bool:
+    t = (text or "").lower().strip()
+    return any(k in t for k in ("date", "tarik", "tarikh", "aaj kya din", "day kya", "time kya"))
+
+
 def _pick_sticker_mood(text: str) -> str:
     t = (text or "").lower()
     if any(w in t for w in ("hi", "hello", "hey", "namaste")):
         return "greet"
     if any(w in t for w in ("bye", "gn", "good night", "chal")):
         return "bye"
-    if any(w in t for w in ("name", "naam", "kaun", "kyu", "kaise", "kkrh")):
+    if any(w in t for w in ("name", "naam", "date", "tarik", "kaun", "kyu", "kaise", "kkrh")):
         return "think"
     return "happy"
 
 
 def _smart_fallback(text: str, user_name: str, last_reply: str, reason: str = "") -> str:
-    if _is_name_question(text):
+    t = (text or "").lower().strip()
+    if _is_name_question(t):
         reply = user_name
+    elif _is_date_question(t):
+        reply = f"Aaj {_now_ist_str()} hai."
+    elif any(k in t for k in ("kya kar", "kkrh", "doing")):
+        reply = f"Bas {user_name}, group sambhal rahi hoon. Tum batao kya chal raha hai?"
+    elif "kaisi" in t or "kaise" in t:
+        reply = f"Main badhiya hoon {user_name}, tum sunao?"
+    elif any(k in t for k in ("hello", "hi", "hey")):
+        reply = f"Hey {user_name}! Kya haal hai?"
     else:
-        t = (text or "").lower().strip()
-        if any(k in t for k in ("kya kar", "kkrh", "doing")):
-            reply = f"Bas {user_name}, group handle kar rahi hoon aur tumhare sawaalon ka wait. Tum batao?"
-        elif any(k in t for k in ("hello", "hi", "hey")):
-            reply = f"Hey {user_name}! Kaise ho?"
-        elif "kaisi" in t or "kaise" in t:
-            reply = f"Main bilkul badhiya hoon {user_name}, tum sunao?"
-        else:
-            choices = [
-                f"Sun rahi hoon {user_name}, abhi thoda network slow lag raha hai — ek baar aur bolna?",
-                f"Hmm {user_name}, baat samajh aa gayi, bas abhi live reply mein thodi der lag rahi hai.",
-                f"Achha {user_name}, thodi der mein phir se puchna, main yahin hoon.",
-            ]
-            reply = random.choice(choices)
+        choices = [
+            f"Sun rahi hoon {user_name}, abhi AI server se live jawab nahi aa paaya — thodi der mein try karna.",
+            f"Hmm {user_name}, abhi response engine busy hai, ek baar aur puch ke dekho.",
+            f"Main yahin hoon {user_name}, bas abhi Gemini API connect nahi ho pa rahi.",
+        ]
+        reply = random.choice(choices)
 
-    if reply == last_reply and not _is_name_question(text):
+    if reply == last_reply and not (_is_name_question(t) or _is_date_question(t)):
         reply = f"{reply} ✨"
 
     if _debug_enabled() and reason:
@@ -123,7 +159,7 @@ async def _call_gemini_model(
         "generationConfig": {
             "temperature": 0.85,
             "topP": 0.95,
-            "maxOutputTokens": 350,
+            "maxOutputTokens": 400,
         },
     }
 
@@ -146,11 +182,13 @@ async def _call_gemini_model(
                 err_body = (await resp.text())[:180]
                 reason = f"{model}:HTTP_{resp.status}:{err_body}"
                 if resp.status in (429, 500, 502, 503, 504) and attempt == 0:
+                    await asyncio.sleep(1.2)
                     continue
                 return None, reason
         except Exception as exc:
             reason = f"{model}:EXC:{type(exc).__name__}"
             if attempt == 0:
+                await asyncio.sleep(0.8)
                 continue
             return None, reason
 
@@ -189,10 +227,11 @@ async def _ask_gemini(
 
     dynamic_system = (
         f"{FEMALE_SYSTEM_PROMPT} Current user name is '{user_name}'. "
+        f"Current date/time is '{_now_ist_str()}'. "
         "Agar user apna naam puche to seedha aur clean sirf yahi naam batao."
     )
 
-    timeout = aiohttp.ClientTimeout(total=18, connect=6)
+    timeout = aiohttp.ClientTimeout(total=20, connect=6)
     last_reason = "unknown"
     async with aiohttp.ClientSession(timeout=timeout) as session:
         for model in MODELS:
@@ -202,7 +241,7 @@ async def _ask_gemini(
             if reply:
                 history.append({"role": "user", "parts": [{"text": enriched_prompt}]})
                 history.append({"role": "model", "parts": [{"text": reply}]})
-                session_data["history"] = history[-16:]
+                session_data["history"] = history[-18:]
                 session_data["last_reply"] = reply
                 return reply, "ok"
             last_reason = reason
@@ -239,19 +278,45 @@ async def _is_bot_addressed(client, message: Message) -> bool:
     return False
 
 
+async def _get_pack_sticker_ids(client, pack_name: str) -> list[str]:
+    if pack_name in _PACK_FILE_IDS_CACHE:
+        return _PACK_FILE_IDS_CACHE[pack_name]
+
+    getter = getattr(client, "get_sticker_set", None)
+    if not callable(getter):
+        return []
+
+    try:
+        sticker_set = await getter(pack_name)
+        stickers = getattr(sticker_set, "stickers", None) or []
+        ids = [s.file_id for s in stickers if getattr(s, "file_id", None)]
+        if ids:
+            _PACK_FILE_IDS_CACHE[pack_name] = ids
+        return ids
+    except Exception as exc:
+        LOGGER.warning("Sticker pack load failed (%s): %s", pack_name, exc)
+        return []
+
+
 async def _maybe_send_sticker(client, message: Message, raw_text: str) -> None:
     mood = _pick_sticker_mood(raw_text)
-    pack = MOOD_STICKERS.get(mood) or []
-    if not pack or random.random() > STICKER_CHANCE:
+    ids: list[str] = list(MOOD_STICKERS.get(mood) or [])
+
+    if not ids:
+        for pack_name in STICKER_PACK_NAMES.get(mood) or []:
+            ids.extend(await _get_pack_sticker_ids(client, pack_name))
+
+    if not ids or random.random() > STICKER_CHANCE:
         return
+
     try:
         await client.send_sticker(
             message.chat.id,
-            random.choice(pack),
+            random.choice(ids),
             reply_to_message_id=message.id,
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        LOGGER.warning("Sticker send failed: %s", exc)
 
 
 @app.on_message(filters.text & ~filters.command([]) & ~BANNED_USERS)
