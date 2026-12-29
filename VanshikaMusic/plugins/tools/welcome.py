@@ -1,9 +1,11 @@
+import asyncio
 import contextlib
 import html
 import io
 import os
 import random
 import tempfile
+import time
 from typing import Dict, Optional, Tuple
 
 from PIL import Image, ImageDraw, ImageFilter
@@ -14,6 +16,9 @@ from pyrogram.types import ChatMemberUpdated, InlineKeyboardButton, InlineKeyboa
 from VanshikaMusic import app
 
 WELCOME_ENABLED: Dict[int, bool] = {}
+# (chat_id, user_id) -> last_welcomed_timestamp (prevents double-send, allows rejoin after cooldown)
+_RECENT_WELCOMES: Dict[Tuple[int, int], float] = {}
+_AVATAR_CACHE: Dict[int, Tuple[float, bytes]] = {}
 
 SIXTEEN_THEMES: Tuple[Tuple[str, Tuple[int, int, int], Tuple[int, int, int], Tuple[int, int, int]], ...] = (
     ("Red", (135, 14, 30), (35, 6, 16), (255, 72, 104)),
@@ -39,6 +44,16 @@ def _is_enabled(chat_id: int) -> bool:
     return WELCOME_ENABLED.get(chat_id, True)
 
 
+def _should_welcome(chat_id: int, user_id: int, cooldown: float = 6.0) -> bool:
+    now = time.monotonic()
+    key = (chat_id, user_id)
+    last = _RECENT_WELCOMES.get(key, 0.0)
+    if now - last < cooldown:
+        return False
+    _RECENT_WELCOMES[key] = now
+    return True
+
+
 def _small_caps(text: str) -> str:
     mapping = {
         "a": "ᴀ", "b": "ʙ", "c": "ᴄ", "d": "ᴅ", "e": "ᴇ", "f": "ꜰ", "g": "ɢ",
@@ -60,7 +75,7 @@ async def _download_file_id_bytes(file_id: str) -> Optional[bytes]:
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp:
             tmp_path = tmp.name
-        dl = await app.download_media(file_id, file_name=tmp_path)
+        dl = await asyncio.wait_for(app.download_media(file_id, file_name=tmp_path), timeout=6.0)
         target = dl or tmp_path
         if target and os.path.exists(target) and os.path.getsize(target) > 0:
             with open(target, "rb") as f:
@@ -76,35 +91,30 @@ async def _download_file_id_bytes(file_id: str) -> Optional[bytes]:
 
 
 async def _fetch_avatar_bytes(user_id: int, chat_id: int) -> Optional[bytes]:
-    # 1) Try get_chat photo file_id (works more reliably for bots/assistants)
+    now = time.monotonic()
+    cached = _AVATAR_CACHE.get(user_id)
+    if cached and (now - cached[0]) < 300:
+        return cached[1]
+
+    data = None
     with contextlib.suppress(Exception):
-        chat = await app.get_chat(user_id)
+        chat = await asyncio.wait_for(app.get_chat(user_id), timeout=4.0)
         photo = getattr(chat, "photo", None)
         file_id = getattr(photo, "big_file_id", None) or getattr(photo, "small_file_id", None)
         if file_id:
             data = await _download_file_id_bytes(file_id)
-            if data:
-                return data
 
-    # 2) Fallback to get_chat_photos
-    with contextlib.suppress(Exception):
-        async for p in app.get_chat_photos(user_id, limit=1):
-            fid = getattr(p, "file_id", None)
-            if fid:
-                data = await _download_file_id_bytes(fid)
-                if data:
-                    return data
-            break
+    if not data:
+        with contextlib.suppress(Exception):
+            gchat = await asyncio.wait_for(app.get_chat(chat_id), timeout=4.0)
+            gphoto = getattr(gchat, "photo", None)
+            gfile_id = getattr(gphoto, "big_file_id", None) or getattr(gphoto, "small_file_id", None)
+            if gfile_id:
+                data = await _download_file_id_bytes(gfile_id)
 
-    # 3) Fallback to group DP so the circle never looks empty
-    with contextlib.suppress(Exception):
-        gchat = await app.get_chat(chat_id)
-        gphoto = getattr(gchat, "photo", None)
-        gfile_id = getattr(gphoto, "big_file_id", None) or getattr(gphoto, "small_file_id", None)
-        if gfile_id:
-            return await _download_file_id_bytes(gfile_id)
-
-    return None
+    if data:
+        _AVATAR_CACHE[user_id] = (now, data)
+    return data
 
 
 def _render_dp_only_thumbnail(avatar_bytes: Optional[bytes]) -> bytes:
@@ -126,7 +136,7 @@ def _render_dp_only_thumbnail(avatar_bytes: Optional[bytes]) -> bytes:
     gdraw = ImageDraw.Draw(glow)
     gdraw.ellipse((cx - 265, cy - 265, cx + 265, cy + 265), fill=(*glow_rgb, 190))
     gdraw.ellipse((cx - 215, cy - 215, cx + 215, cy + 215), fill=(*glow_rgb, 240))
-    glow = glow.filter(ImageFilter.GaussianBlur(56))
+    glow = glow.filter(ImageFilter.GaussianBlur(50))
     canvas = Image.alpha_composite(bg, glow)
 
     mask = Image.new("L", (dp_size, dp_size), 0)
@@ -136,12 +146,11 @@ def _render_dp_only_thumbnail(avatar_bytes: Optional[bytes]) -> bytes:
     if avatar_bytes:
         with contextlib.suppress(Exception):
             src = Image.open(io.BytesIO(avatar_bytes)).convert("RGBA")
-            # Center-crop to square before resize
             sw, sh = src.size
             side = min(sw, sh)
             left = (sw - side) // 2
             top = (sh - side) // 2
-            src = src.crop((left, top, left + side, top + side)).resize((dp_size, dp_size), Image.Resampling.LANCZOS)
+            src = src.crop((left, top, left + side, top + side)).resize((dp_size, dp_size), Image.Resampling.BILINEAR)
             dp_layer = src
 
     if dp_layer is None:
@@ -159,7 +168,7 @@ def _render_dp_only_thumbnail(avatar_bytes: Optional[bytes]) -> bytes:
     canvas = Image.alpha_composite(canvas, ring)
 
     out = io.BytesIO()
-    canvas.convert("RGB").save(out, format="JPEG", quality=92)
+    canvas.convert("RGB").save(out, format="JPEG", quality=88)
     return out.getvalue()
 
 
@@ -183,7 +192,7 @@ async def _send_welcome_to_chat(chat_id: int, chat_title: str, member, reply_to_
     keyboard = _build_add_me_keyboard()
     avatar_bytes = await _fetch_avatar_bytes(member.id, chat_id)
 
-    thumb_bytes = _render_dp_only_thumbnail(avatar_bytes)
+    thumb_bytes = await asyncio.to_thread(_render_dp_only_thumbnail, avatar_bytes)
     photo_io = io.BytesIO(thumb_bytes)
     photo_io.name = "welcome.jpg"
 
@@ -225,24 +234,33 @@ async def _send_welcome_to_chat(chat_id: int, chat_title: str, member, reply_to_
 async def welcome_new_members(_, message: Message):
     if not _is_enabled(message.chat.id):
         return
+    chat_title = message.chat.title or "GROUP"
     for member in message.new_chat_members or []:
         if not member or member.is_self:
             continue
-        await _send_welcome_to_chat(message.chat.id, message.chat.title or "GROUP", member, reply_to_message=message)
+        if not _should_welcome(message.chat.id, member.id):
+            continue
+        asyncio.create_task(_send_welcome_to_chat(message.chat.id, chat_title, member, reply_to_message=message))
 
 
 @app.on_chat_member_updated(filters.group, group=56)
 async def welcome_member_updated(_, update: ChatMemberUpdated):
     if not _is_enabled(update.chat.id):
         return
-    if not update.new_chat_member or update.old_chat_member:
+    new_m = update.new_chat_member
+    old_m = update.old_chat_member
+    if not new_m or new_m.status != ChatMemberStatus.MEMBER:
         return
-    if update.new_chat_member.status != ChatMemberStatus.MEMBER:
+    # Allow fresh joins AND leave->rejoin transitions
+    if old_m and old_m.status == ChatMemberStatus.MEMBER:
         return
-    member = update.new_chat_member.user
+    member = new_m.user
     if not member or member.is_self:
         return
-    await _send_welcome_to_chat(update.chat.id, update.chat.title or "GROUP", member)
+    if not _should_welcome(update.chat.id, member.id):
+        return
+    chat_title = update.chat.title or "GROUP"
+    asyncio.create_task(_send_welcome_to_chat(update.chat.id, chat_title, member))
 
 
 @app.on_message(filters.command(["wel", "welcome"]) & filters.group)
@@ -278,3 +296,4 @@ async def welcome_test_cmd(_, message: Message):
     )
     if target:
         await _send_welcome_to_chat(message.chat.id, message.chat.title or "GROUP", target, reply_to_message=message)
+        
