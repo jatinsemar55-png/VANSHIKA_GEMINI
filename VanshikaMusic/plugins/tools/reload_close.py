@@ -1,4 +1,5 @@
 import asyncio
+import time
 from pyrogram import filters
 from pyrogram.enums import ChatMembersFilter
 from pyrogram.types import (
@@ -15,6 +16,10 @@ from VanshikaMusic.utils.database import get_authuser_names
 from VanshikaMusic.utils.decorators.admins import AdminActual
 from VanshikaMusic.utils.formatters import alpha_to_int
 
+# 2 मिनट (120 सेकंड) cooldown प्रति chat
+RELOAD_COOLDOWN = 120
+_last_reload_time = {}
+
 
 @app.on_message(
     filters.command(["reload", "admincache"]) & filters.group & ~BANNED_USERS
@@ -22,7 +27,18 @@ from VanshikaMusic.utils.formatters import alpha_to_int
 @AdminActual
 async def reload_admin_cache(client, message: Message):
     chat_id = message.chat.id
-    status = await message.reply_text("🔄 **Reloading admin list...**")
+    now = time.time()
+    last_time = _last_reload_time.get(chat_id, 0)
+    remaining = int(RELOAD_COOLDOWN - (now - last_time))
+
+    # अगर 2 मिनट पूरे नहीं हुए तो बचे हुए सेकंड बताए
+    if remaining > 0:
+        return await message.reply_text(
+            f"⏳ **Please wait `{remaining}` seconds** before using `/reload` again.",
+            quote=True,
+        )
+
+    status = await message.reply_text("🔄 **Reloading admin list...**", quote=True)
     try:
         admin_list = []
         async for m in app.get_chat_members(
@@ -41,15 +57,16 @@ async def reload_admin_cache(client, message: Message):
                 pass
 
         db[f"admin_{chat_id}"] = admin_list
+        _last_reload_time[chat_id] = time.time()
 
-        # Success message + Close button
         buttons = InlineKeyboardMarkup(
             [[InlineKeyboardButton(text="🗑 Close", callback_data="close")]]
         )
         await status.edit_text(
             f"✅ **Successfully Reloaded!**\n\n"
             f"👥 **Admins & Auth Users:** `{len(admin_list)}`\n"
-            f"👤 **Reloaded by:** {message.from_user.mention if message.from_user else 'Unknown'}",
+            f"👤 **Reloaded by:** {message.from_user.mention if message.from_user else 'Unknown'}\n"
+            f"⏳ **Next reload after:** `2 minutes`",
             reply_markup=buttons,
         )
     except Exception as e:
@@ -77,4 +94,3 @@ async def close_callback(client, query: CallbackQuery):
         await notice.delete()
     except Exception:
         pass
-        
