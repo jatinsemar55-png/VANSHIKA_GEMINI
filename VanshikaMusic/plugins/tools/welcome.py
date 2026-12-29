@@ -15,7 +15,6 @@ from VanshikaMusic import app
 
 WELCOME_ENABLED: Dict[int, bool] = {}
 
-# 16 color themes: (name, top_rgb, bottom_rgb, glow_rgb)
 SIXTEEN_THEMES: Tuple[Tuple[str, Tuple[int, int, int], Tuple[int, int, int], Tuple[int, int, int]], ...] = (
     ("Red", (135, 14, 30), (35, 6, 16), (255, 72, 104)),
     ("Green", (16, 118, 60), (6, 34, 24), (56, 238, 138)),
@@ -53,21 +52,19 @@ def _small_caps(text: str) -> str:
 def _build_add_me_keyboard() -> InlineKeyboardMarkup:
     username = (app.me.username or "").lstrip("@") if app.me else ""
     url = f"https://t.me/{username}?startgroup=true" if username else "https://t.me/"
-    return InlineKeyboardMarkup([[InlineKeyboardButton("💠 ADD ME", url=url)]])
+    return InlineKeyboardMarkup([[InlineKeyboardButton("✦ ADD ME ✦", url=url)]])
 
 
-async def _fetch_user_avatar_bytes(user_id: int) -> Optional[bytes]:
+async def _download_file_id_bytes(file_id: str) -> Optional[bytes]:
     tmp_path = None
     try:
-        async for photo in app.get_chat_photos(user_id, limit=1):
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp:
-                tmp_path = tmp.name
-            dl = await app.download_media(photo.file_id, file_name=tmp_path)
-            target = dl or tmp_path
-            if target and os.path.exists(target):
-                with open(target, "rb") as f:
-                    return f.read()
-            break
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp:
+            tmp_path = tmp.name
+        dl = await app.download_media(file_id, file_name=tmp_path)
+        target = dl or tmp_path
+        if target and os.path.exists(target) and os.path.getsize(target) > 0:
+            with open(target, "rb") as f:
+                return f.read()
     except Exception:
         return None
     finally:
@@ -78,11 +75,42 @@ async def _fetch_user_avatar_bytes(user_id: int) -> Optional[bytes]:
     return None
 
 
+async def _fetch_avatar_bytes(user_id: int, chat_id: int) -> Optional[bytes]:
+    # 1) Try get_chat photo file_id (works more reliably for bots/assistants)
+    with contextlib.suppress(Exception):
+        chat = await app.get_chat(user_id)
+        photo = getattr(chat, "photo", None)
+        file_id = getattr(photo, "big_file_id", None) or getattr(photo, "small_file_id", None)
+        if file_id:
+            data = await _download_file_id_bytes(file_id)
+            if data:
+                return data
+
+    # 2) Fallback to get_chat_photos
+    with contextlib.suppress(Exception):
+        async for p in app.get_chat_photos(user_id, limit=1):
+            fid = getattr(p, "file_id", None)
+            if fid:
+                data = await _download_file_id_bytes(fid)
+                if data:
+                    return data
+            break
+
+    # 3) Fallback to group DP so the circle never looks empty
+    with contextlib.suppress(Exception):
+        gchat = await app.get_chat(chat_id)
+        gphoto = getattr(gchat, "photo", None)
+        gfile_id = getattr(gphoto, "big_file_id", None) or getattr(gphoto, "small_file_id", None)
+        if gfile_id:
+            return await _download_file_id_bytes(gfile_id)
+
+    return None
+
+
 def _render_dp_only_thumbnail(avatar_bytes: Optional[bytes]) -> bytes:
     w, h = 1280, 720
     _, top_rgb, bottom_rgb, glow_rgb = random.choice(SIXTEEN_THEMES)
 
-    # Colorful gradient background
     bg = Image.new("RGBA", (w, h), (0, 0, 0, 255))
     bdraw = ImageDraw.Draw(bg)
     for y in range(h):
@@ -92,31 +120,35 @@ def _render_dp_only_thumbnail(avatar_bytes: Optional[bytes]) -> bytes:
         b = int(top_rgb[2] * (1 - t) + bottom_rgb[2] * t)
         bdraw.line([(0, y), (w, y)], fill=(r, g, b, 255))
 
-    # Matching glow behind circular DP
     dp_size = 380
     cx, cy = w // 2, h // 2
     glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     gdraw = ImageDraw.Draw(glow)
-    gdraw.ellipse((cx - 260, cy - 260, cx + 260, cy + 260), fill=(*glow_rgb, 185))
-    gdraw.ellipse((cx - 215, cy - 215, cx + 215, cy + 215), fill=(*glow_rgb, 235))
-    glow = glow.filter(ImageFilter.GaussianBlur(58))
+    gdraw.ellipse((cx - 265, cy - 265, cx + 265, cy + 265), fill=(*glow_rgb, 190))
+    gdraw.ellipse((cx - 215, cy - 215, cx + 215, cy + 215), fill=(*glow_rgb, 240))
+    glow = glow.filter(ImageFilter.GaussianBlur(56))
     canvas = Image.alpha_composite(bg, glow)
 
-    # Circular DP (no text/labels on image)
+    mask = Image.new("L", (dp_size, dp_size), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, dp_size, dp_size), fill=255)
+
+    dp_layer = None
     if avatar_bytes:
         with contextlib.suppress(Exception):
-            dp = Image.open(io.BytesIO(avatar_bytes)).convert("RGBA")
-            dp = dp.resize((dp_size, dp_size), Image.Resampling.LANCZOS)
-        mask = Image.new("L", (dp_size, dp_size), 0)
-        ImageDraw.Draw(mask).ellipse((0, 0, dp_size, dp_size), fill=255)
-        canvas.paste(dp, (cx - dp_size // 2, cy - dp_size // 2), mask)
-    else:
-        fallback = Image.new("RGBA", (dp_size, dp_size), (*glow_rgb, 140))
-        mask = Image.new("L", (dp_size, dp_size), 0)
-        ImageDraw.Draw(mask).ellipse((0, 0, dp_size, dp_size), fill=255)
-        canvas.paste(fallback, (cx - dp_size // 2, cy - dp_size // 2), mask)
+            src = Image.open(io.BytesIO(avatar_bytes)).convert("RGBA")
+            # Center-crop to square before resize
+            sw, sh = src.size
+            side = min(sw, sh)
+            left = (sw - side) // 2
+            top = (sh - side) // 2
+            src = src.crop((left, top, left + side, top + side)).resize((dp_size, dp_size), Image.Resampling.LANCZOS)
+            dp_layer = src
 
-    # Crisp outer ring matching the theme color
+    if dp_layer is None:
+        dp_layer = Image.new("RGBA", (dp_size, dp_size), (*glow_rgb, 160))
+
+    canvas.paste(dp_layer, (cx - dp_size // 2, cy - dp_size // 2), mask)
+
     ring = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     rdraw = ImageDraw.Draw(ring)
     rdraw.ellipse(
@@ -137,11 +169,11 @@ def _format_quote_caption(chat_title: str, member) -> str:
     user_id = member.id
     username_line = f"@{html.escape(member.username)}" if getattr(member, "username", None) else "None"
     return (
-        f"💐 <b>{_small_caps('WELCOME TO')} {safe_title}</b> 🥂\n"
+        f"✦ <b>{_small_caps('WELCOME TO')} {safe_title}</b> ✦\n"
         f"<blockquote>"
-        f"<b>{_small_caps('NAME')}</b> ✧ <code>{name}</code>\n"
-        f"<b>{_small_caps('ID')}</b> ✧ <code>{user_id}</code>\n"
-        f"<b>{_small_caps('USERNAME')}</b> ✧ {username_line}"
+        f"╭─ <b>{_small_caps('NAME')}</b> ✧ <code>{name}</code>\n"
+        f"│  <b>{_small_caps('ID')}</b> ✧ <code>{user_id}</code>\n"
+        f"╰─ <b>{_small_caps('USERNAME')}</b> ✧ {username_line}"
         f"</blockquote>"
     )
 
@@ -149,7 +181,7 @@ def _format_quote_caption(chat_title: str, member) -> str:
 async def _send_welcome_to_chat(chat_id: int, chat_title: str, member, reply_to_message: Optional[Message] = None) -> None:
     caption = _format_quote_caption(chat_title, member)
     keyboard = _build_add_me_keyboard()
-    avatar_bytes = await _fetch_user_avatar_bytes(member.id)
+    avatar_bytes = await _fetch_avatar_bytes(member.id, chat_id)
 
     thumb_bytes = _render_dp_only_thumbnail(avatar_bytes)
     photo_io = io.BytesIO(thumb_bytes)
