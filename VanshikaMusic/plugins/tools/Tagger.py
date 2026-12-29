@@ -1,6 +1,7 @@
 import asyncio
 import html
 import os
+import re
 from pyrogram import filters
 from pyrogram.enums import ChatMemberStatus, ParseMode
 from pyrogram.types import Message
@@ -60,29 +61,32 @@ async def _run_tag_loop(
         return await message.reply_text("Tagging pehle se chal rahi hai.", quote=True)
 
     safe_text = html.escape(raw_text)
-    caller = message.from_user
-    caller_line = _mention_html(caller) if caller else "Admin"
 
     members = []
+    seen_ids = set()
+
     if mode == "all":
         async for m in app.get_chat_members(chat_id):
-            if m.user and not m.user.is_bot and not m.user.is_deleted:
+            if m.user and not m.user.is_bot and not m.user.is_deleted and m.user.id not in seen_ids:
+                seen_ids.add(m.user.id)
                 members.append(m.user)
     elif mode == "admin":
         async for m in app.get_chat_members(
             chat_id, filter=filters.chat_members_filter.ADMINISTRATORS
         ):
-            if m.user and not m.user.is_bot and not m.user.is_deleted:
+            if m.user and not m.user.is_bot and not m.user.is_deleted and m.user.id not in seen_ids:
+                seen_ids.add(m.user.id)
                 members.append(m.user)
     elif mode == "owner":
         async for m in app.get_chat_members(chat_id):
-            if not m.user or m.user.is_bot or m.user.is_deleted:
+            if not m.user or m.user.is_bot or m.user.is_deleted or m.user.id in seen_ids:
                 continue
             if (
                 m.status == ChatMemberStatus.OWNER
                 or m.user.id in OWNER_IDS
                 or m.user.id in SUDOERS
             ):
+                seen_ids.add(m.user.id)
                 members.append(m.user)
 
     if not members:
@@ -106,8 +110,7 @@ async def _run_tag_loop(
             member_lines = "\n".join(f"◉ {_mention_html(u)}" for u in chunk)
 
             text = (
-                f"<blockquote>{caller_line}</blockquote>\n"
-                f"{safe_text}\n\n\n"
+                f"{safe_text}\n\n"
                 f"<blockquote>{member_lines}</blockquote>\n\n"
                 f"🏆 <b>{header_label} • TOTAL {tagged_count} USERS TAGS DONE...</b>"
             )
@@ -127,7 +130,7 @@ async def _run_tag_loop(
 @app.on_message(
     (
         filters.command(["all", "tagall", "mentionall"])
-        | filters.regex(r"^@all(?:\s|$)", re.IGNORECASE if "re" in globals() else 0)
+        | filters.regex(r"^@all(?:\s|$)", re.IGNORECASE)
     )
     & filters.group
 )
@@ -193,3 +196,4 @@ async def stop_tag_handler(_, message: Message):
 
     SPAM_CHATS.discard(message.chat.id)
     await message.reply_text("Tagging rok di gayi hai.", quote=True)
+    
