@@ -1,7 +1,12 @@
 import asyncio
 from pyrogram import filters
 from pyrogram.enums import ChatMembersFilter
-from pyrogram.types import CallbackQuery, Message
+from pyrogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 from config import BANNED_USERS
 from VanshikaMusic import app
@@ -17,7 +22,7 @@ from VanshikaMusic.utils.formatters import alpha_to_int
 @AdminActual
 async def reload_admin_cache(client, message: Message):
     chat_id = message.chat.id
-    status = await message.reply_text("🔄 Admin cache refresh ho raha hai...")
+    status = await message.reply_text("🔄 **Reloading admin list...**")
     try:
         admin_list = []
         async for m in app.get_chat_members(
@@ -36,9 +41,19 @@ async def reload_admin_cache(client, message: Message):
                 pass
 
         db[f"admin_{chat_id}"] = admin_list
-        await status.edit_text("✅ Admin cache reload ho gaya (VC ko touch nahi kiya).")
+
+        # Success message + Close button
+        buttons = InlineKeyboardMarkup(
+            [[InlineKeyboardButton(text="🗑 Close", callback_data="close")]]
+        )
+        await status.edit_text(
+            f"✅ **Successfully Reloaded!**\n\n"
+            f"👥 **Admins & Auth Users:** `{len(admin_list)}`\n"
+            f"👤 **Reloaded by:** {message.from_user.mention if message.from_user else 'Unknown'}",
+            reply_markup=buttons,
+        )
     except Exception as e:
-        await status.edit_text(f"❌ Reload error: `{e}`")
+        await status.edit_text(f"❌ **Reload failed:** `{e}`")
 
 
 @app.on_callback_query(filters.regex(r"^close$") & ~BANNED_USERS)
@@ -62,3 +77,4 @@ async def close_callback(client, query: CallbackQuery):
         await notice.delete()
     except Exception:
         pass
+        
