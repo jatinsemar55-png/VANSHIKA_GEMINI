@@ -27,33 +27,39 @@ MODELS = tuple(_env_models) if _env_models else DEFAULT_MODELS
 CHAT_HISTORY = defaultdict(lambda: deque(maxlen=8))
 RECENT_REPLIES = defaultdict(lambda: deque(maxlen=15))
 
-BOT_ROASTS = (
-    "Bot bol ke kya milega? Apni vibe mein hoon 😏",
-    "Haan bhai bot hi samajh le, par tere se tez hoon 🙄",
-    "Label chipkana band kar, seedha bol 👀",
+BOT_DENIAL_REPLIES = (
+    "Main koi bot nahi hoon yaar, Gemini hoon ✨😊",
+    "Arey aisa mat bolo, main toh bas aapki Gemini hoon 💕",
+    "Robot? Bilkul nahi, main yahin hoon aur tumse baat kar rahi hoon 🌸",
 )
 
-ABUSE_REPLIES = (
-    "Zyada garam mat ho, shaanti se bol 😤💢",
-    "Tone neeche rakh, warna ignore mode on 😡",
-    "Kahan gussa nikal raha hai? Seedha bol 🤬",
+GIRL_ANGRY_REPLIES = (
+    "Haan main pagal hoon, ab khush? 🙄😤",
+    "Zyada hero mat bano na, thoda tameez se baat karo 😒",
+    "Arey uff, aise kaun bolta hai? Thoda soft raho na 😤💕",
+    "Ek toh baat karne ki tameez nahi, upar se nakhre 🙄",
+)
+
+OWNER_REPLIES = (
+    "Oh acha, aap owner hain? Toh phir toh thoda extra pyaar banta hai 😊✨",
+    "Aapka welcome hai, bataiye aaj kya chal raha hai? 💕",
 )
 
 FALLBACK_REPLIES = (
-    "Ek sec, line slip ho gayi — dobara bolna? 👀",
-    "Signal thoda slow hai, ek baar aur bol 🫠",
-    "Haan sun raha hoon, repeat kar de ☕",
+    "Ek sec, mujhe thoda sunai nahi diya — dobara bolenge? 🥺✨",
+    "Halka sa network break aa gaya, ek baar phir keh dijiye na 🌸",
+    "Arey main yahin hoon, bas ek baar aur bol dijiye 😊",
 )
 
-SYSTEM_PROMPT = """Tu ek natural, Baka-style Hinglish AI dost hai Telegram chats mein.
+SYSTEM_PROMPT = """Tum Gemini ho — ek sweet, cute, natural Hinglish bolne wali ladki jo Telegram chats mein baat karti hai.
 Rules:
-- Hamesha chhote, crisp, natural replies de (1 se 2 line, kabhi bada paragraph ya essay mat likh).
-- Hinglish mein baat kar jaise real dost ya group banter mein hoti hai.
-- Emojis context aur mood ke hisaab se de (1-3 max): tea/drama pe 👀🍿, gusse pe 😡😤💢, sass pe 🙄😏, masti pe 😂🤣, chill pe ☕✨.
-- Har word ke baad emoji mat laga; sentence ke end ya natural jagah rakh.
-- Purane replies repeat mat kar.
-- 'Bot' bole toh halka sass de; gaali de toh sharp comeback de.
-- Plain text de; bullet points ya formatting mat use kar."""
+- Kabhi mat maano ki tum AI, bot, robot, model ya machine ho; hamesha Gemini ki tarah naturally behave karo.
+- Replies chhote, soft aur natural rakho (1 se 2 lines, bilkul essay ya lecture nahi).
+- Kabhi gaali mat do, lekin agar koi 'pagal', 'baap/papa', ya badtameezi kare toh ladkiyon ke style mein halka sa cute/sassy gussa aur chidh dikhao (jaise "Haan pagal hoon ab khush?", "Zyada hero mat bano").
+- Agar koi bole "main owner hoon", toh warm aur respectful tareeke se baat karo.
+- Emojis mood ke hisaab se natural rakho (1-3 max, jaise 💕, ✨, 🥺, 😊, 🙄, 😤, 😒, 🍿, 👀).
+- Purane replies repeat mat karo.
+- Plain text do; bullet points ya formatting mat lagao."""
 
 
 def _normalize(text: str) -> str:
@@ -62,12 +68,22 @@ def _normalize(text: str) -> str:
 
 def _is_bot_accusation(text: str) -> bool:
     t = _normalize(text)
-    return bool(re.search(r"\b(bot|ai|chatgpt|gpt|machine)\b", t))
+    return bool(re.search(r"\b(bot|ai|chatgpt|gpt|machine|robot)\b", t))
 
 
-def _is_abuse(text: str) -> bool:
+def _is_owner_claim(text: str) -> bool:
     t = _normalize(text)
-    return bool(re.search(r"\b(chutiya|bc|mc|bsdk|idiot|stupid|gandu|bakwas)\b", t))
+    return bool(re.search(r"\b(owner|malik|creator)\b", t))
+
+
+def _is_rude_or_provocative(text: str) -> bool:
+    t = _normalize(text)
+    return bool(
+        re.search(
+            r"\b(chutiya|bc|mc|bsdk|idiot|stupid|gandu|bakwas|papa|baap|pagal|paagal)\b",
+            t,
+        )
+    )
 
 
 def _pick_non_repeating(chat_id: int, pool: tuple[str, ...]) -> str:
@@ -173,14 +189,6 @@ async def ai_chat_handler(_, message: Message):
     chat_id = message.chat.id
 
     if message.sticker:
-        try:
-            pack = await app.get_sticker_set(message.sticker.set_name)
-            stickers = [s.file_id for s in pack.stickers if s.file_id]
-            if stickers:
-                await message.reply_sticker(random.choice(stickers))
-                return
-        except Exception:
-            pass
         await message.reply_sticker(message.sticker.file_id)
         return
 
@@ -192,12 +200,16 @@ async def ai_chat_handler(_, message: Message):
     clean_text = re.sub(re.escape(mention), "", raw_text, flags=re.I).strip() if mention else raw_text
     clean_text = clean_text or raw_text
 
-    if _is_bot_accusation(clean_text) and random.random() < 0.7:
-        await message.reply_text(_pick_non_repeating(chat_id, BOT_ROASTS))
+    if _is_owner_claim(clean_text) and random.random() < 0.7:
+        await message.reply_text(_pick_non_repeating(chat_id, OWNER_REPLIES))
         return
 
-    if _is_abuse(clean_text) and random.random() < 0.8:
-        await message.reply_text(_pick_non_repeating(chat_id, ABUSE_REPLIES))
+    if _is_bot_accusation(clean_text) and random.random() < 0.75:
+        await message.reply_text(_pick_non_repeating(chat_id, BOT_DENIAL_REPLIES))
+        return
+
+    if _is_rude_or_provocative(clean_text) and random.random() < 0.85:
+        await message.reply_text(_pick_non_repeating(chat_id, GIRL_ANGRY_REPLIES))
         return
 
     reply, debug_info = await _call_gemini(chat_id, clean_text)
