@@ -3,26 +3,25 @@
 # 🔹 Developed & Maintained by: Ronak (https://github.com/Mysteriousbots)
 # 💬 Telegram: @Oyeronak (https://t.me/Oyeronak)
 # 📅 Copyright © 2026 – All Rights Reserved
-#
-# 📖 License:
-# This source code is open for educational and non-commercial use ONLY.
-# You are required to retain this credit in all copies or substantial portions of this file.
-# Commercial use, redistribution, or removal of this notice is strictly prohibited
-# without prior written permission from the author.
-#
-# ❤️ Made with dedication and love by @Oyeronak | Mysteriousbots
 # -----------------------------------------------
 
 import asyncio
 
+from pyrogram import filters
 from pyrogram.enums import ChatMemberStatus
 from pyrogram.errors import (
     ChatAdminRequired,
     InviteRequestSent,
+    RPCError,
     UserAlreadyParticipant,
     UserNotParticipant,
 )
-from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from pyrogram.types import (
+    CallbackQuery,
+    ChatJoinRequest,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+)
 
 from VanshikaMusic import YouTube, app
 from VanshikaMusic.misc import SUDOERS
@@ -36,10 +35,23 @@ from VanshikaMusic.utils.database import (
     is_maintenance,
 )
 from VanshikaMusic.utils.inline import botplaylist_markup
-from config import PLAYLIST_IMG_URL, SUPPORT_GROUP, adminlist
+from config import BANNED_USERS, PLAYLIST_IMG_URL, SUPPORT_GROUP, adminlist
 from strings import get_string
 
 links = {}
+
+
+def _unban_assistant_markup(chat_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    text="🔓 Unban Assistant",
+                    callback_data=f"unban_assistant:{chat_id}",
+                )
+            ]
+        ]
+    )
 
 
 def PlayWrapper(command):
@@ -65,7 +77,6 @@ def PlayWrapper(command):
                     text=f"{app.mention} ɪs ᴜɴᴅᴇʀ ᴍᴀɪɴᴛᴇɴᴀɴᴄᴇ, ᴠɪsɪᴛ <a href={SUPPORT_GROUP}>sᴜᴘᴘᴏʀᴛ ᴄʜᴀᴛ</a> ғᴏʀ ᴋɴᴏᴡɪɴɢ ᴛʜᴇ ʀᴇᴀsᴏɴ.",
                     disable_web_page_preview=True,
                 )
-                
 
         try:
             await message.delete()
@@ -143,7 +154,8 @@ def PlayWrapper(command):
                     return await message.reply_text(
                         _["call_2"].format(
                             app.mention, userbot.id, userbot.name, userbot.username
-                        )
+                        ),
+                        reply_markup=_unban_assistant_markup(chat_id),
                     )
             except UserNotParticipant:
                 if chat_id in links:
@@ -209,3 +221,80 @@ def PlayWrapper(command):
         )
 
     return wrapper
+
+
+@app.on_callback_query(filters.regex(r"^unban_assistant:(-?\d+)$") & ~BANNED_USERS)
+async def unban_assistant_cb(client, query: CallbackQuery):
+    chat_id = int(query.matches[0].group(1))
+    user_id = query.from_user.id if query.from_user else 0
+
+    try:
+        member = await app.get_chat_member(chat_id, user_id)
+        if (
+            user_id not in SUDOERS
+            and member.status
+            not in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+        ):
+            return await query.answer(
+                "Sirf admins assistant unban kar sakte hain.", show_alert=True
+            )
+    except Exception:
+        return await query.answer("Permission check fail ho gaya.", show_alert=True)
+
+    userbot = await get_assistant(chat_id)
+    try:
+        await app.unban_chat_member(chat_id, userbot.id)
+    except ChatAdminRequired:
+        return await query.answer(
+            "Bot ko 'Ban users' permission do pehle!", show_alert=True
+        )
+    except RPCError as e:
+        return await query.answer(f"Unban failed: {e}", show_alert=True)
+
+    links.pop(chat_id, None)
+    status_line = "Ab `/play` chalao."
+
+    try:
+        chat = await app.get_chat(chat_id)
+        if chat.username:
+            await userbot.join_chat(chat.username)
+            status_line = "Assistant unban aur join ho gaya! Ab `/play` chalao."
+        else:
+            invitelink = await app.export_chat_invite_link(chat_id)
+            if invitelink.startswith("https://t.me/+"):
+                invitelink = invitelink.replace(
+                    "https://t.me/+", "https://t.me/joinchat/"
+                )
+            try:
+                await userbot.join_chat(invitelink)
+                status_line = "Assistant unban aur join ho gaya! Ab `/play` chalao."
+            except InviteRequestSent:
+                await app.approve_chat_join_request(chat_id, userbot.id)
+                status_line = "Join request approve ho gayi! Ab `/play` chalao."
+    except Exception:
+        pass
+
+    await query.answer("Assistant unbanned!", show_alert=False)
+    try:
+        await query.message.edit_text(
+            f"✅ **Assistant Unbanned!**\n\n"
+            f"• **ID:** `{userbot.id}`\n"
+            f"• **USERNAME:** `@{userbot.username}`\n"
+            f"{status_line}"
+        )
+    except Exception:
+        pass
+
+
+@app.on_chat_join_request()
+async def auto_approve_assistant_join(client, request: ChatJoinRequest):
+    chat_id = request.chat.id
+    req_user = request.from_user
+    if not req_user:
+        return
+    try:
+        userbot = await get_assistant(chat_id)
+        if req_user.id == userbot.id:
+            await app.approve_chat_join_request(chat_id, req_user.id)
+    except Exception:
+        pass
