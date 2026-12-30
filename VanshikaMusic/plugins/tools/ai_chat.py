@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from collections import defaultdict, deque
 import os
 import random
 from pyrogram import filters
@@ -15,17 +16,20 @@ from VanshikaMusic import app
 AI_CHAT_ENABLED = True
 GEMINI_MODEL = "gemini-2.5-flash"
 
-# अपने stickers के file_id यहाँ डालो (ताकि यूज़र का same sticker कभी repeat न हो)
+# अपने stickers के file_id यहाँ डालो (same sticker echo नहीं होगा)
 STICKER_IDS = [
-    # "CAACAgIAAxkBAA...",
     # "CAACAgIAAxkBAA...",
 ]
 
-REACTIONS = ["❤", "🔥", "😂", "👍", "✨", "🥰"]
+REACTIONS = ["❤", "🔥", "😂", "✨"]
+REACTION_CHANCE = 0.08          # बहुत कम — मुश्किल से कभी-कभार
+REACTION_COOLDOWN_SEC = 60      # 1 मिनट में 1 से ज़्यादा reaction नहीं
+AUTO_STICKER_CHANCE = 0.12      # बीच-बीच में कभी-कभार sticker
+TYPING_DELAY_RANGE = (0.9, 1.8)
 
-REACTION_CHANCE = 0.35          # 35% मैसेज पर reaction
-AUTO_STICKER_CHANCE = 0.18      # 18% चांस पर reply के बाद random sticker
-TYPING_DELAY_RANGE = (1.0, 2.2)
+# Chat memory (topic समझने के लिए)
+_chat_history: dict[int, deque] = defaultdict(lambda: deque(maxlen=8))
+_last_reaction_at: dict[int, float] = {}
 
 IGNORED_COMMANDS = [
     "start",
@@ -54,6 +58,14 @@ async def _get_bot_info(client):
         me = await client.get_me()
         client.me = me
     return me
+
+
+def _build_history_text(chat_id: int) -> str:
+    items = list(_chat_history[chat_id])
+    if not items:
+        return ""
+    lines = [f"{role}: {text}" for role, text in items]
+    return "\n".join(lines)
 
 
 async def _call_gemini(parts: list) -> str | None:
@@ -87,14 +99,16 @@ async def _call_gemini(parts: list) -> str | None:
 
 
 async def generate_ai_reply(client, message: Message) -> str:
-    user_name = message.from_user.first_name if message.from_user else "Dost"
-    system_prompt = (
-        "Tum ek friendly Hinglish Telegram AI bot ho (Gemini Music). "
-        "Short, natural aur mast reply do. Agar audio/voice/video mila hai to "
-        "uski baat sun kar seedha uska jawab do."
+    chat_id = message.chat.id
+    history = _build_history_text(chat_id)
+
+    base_instruction = (
+        "Tum ek normal, natural Hinglish dost jaise baat karte ho. "
+        "User ka naam ya @username baar-baar tag mat karo. "
+        "Over-the-top emojis mat lagao. Pichli chat ka context samajh kar "
+        "seedha, short aur relatable jawab do."
     )
 
-    # 1. Voice note / Video note / Audio / Video की आवाज़ सुनकर जवाब
     media_obj = (
         message.voice
         or message.video_note
@@ -114,15 +128,14 @@ async def generate_ai_reply(client, message: Message) -> str:
                     else bytes(media_bytes)
                 )
                 b64_data = base64.b64encode(raw).decode("utf-8")
+                prompt = (
+                    f"{base_instruction}\n"
+                    f"Context:\n{history}\n"
+                    "Voice/video ki baat sun kar natural reply do."
+                )
                 gem_text = await _call_gemini(
                     [
-                        {
-                            "text": (
-                                f"{system_prompt}\n"
-                                f"User ({user_name}) ne voice/video bheja hai. "
-                                "Iski awaaz sun kar reply do."
-                            )
-                        },
+                        {"text": prompt},
                         {
                             "inline_data": {
                                 "mime_type": mime_type,
@@ -132,78 +145,60 @@ async def generate_ai_reply(client, message: Message) -> str:
                     ]
                 )
                 if gem_text:
+                    _chat_history[chat_id].append(("User", "[voice/video]"))
+                    _chat_history[chat_id].append(("Bot", gem_text))
                     return gem_text
         except Exception:
             pass
+        return "Awaaz thodi clear nahi aayi, ek baar phir bolna?"
 
-        return random.choice(
-            [
-                f"Awaaz thodi clear nahi aayi {user_name}, ek baar phir bolna?",
-                "Mast voice tha! Par abhi audio sunne mein thoda issue aa raha hai.",
-            ]
-        )
-
-    # 2. Sticker आने पर (same sticker echo नहीं)
     if message.sticker:
-        gem_text = await _call_gemini(
-            [
-                {
-                    "text": (
-                        f"{system_prompt}\n"
-                        f"User ({user_name}) ne ek sticker bheja hai. "
-                        "Ek chhota, funny/friendly reply do."
-                    )
-                }
-            ]
+        prompt = (
+            f"{base_instruction}\n"
+            f"Context:\n{history}\n"
+            "User ne sticker bheja hai. Bas ek normal, short reaction-style line do."
         )
-        return gem_text or random.choice(
-            [
-                f"Haha mast sticker tha {user_name}! 😄",
-                "Yeh wala sticker kaafi sahi laga ✨",
-                "Bata aaj kya scene hai?",
-            ]
-        )
+        gem_text = await _call_gemini([{"text": prompt}])
+        reply = gem_text or "Haha sahi hai"
+        _chat_history[chat_id].append(("User", "[sticker]"))
+        _chat_history[chat_id].append(("Bot", reply))
+        return reply
 
-    # 3. Text / Caption
     user_text = (message.text or message.caption or "").strip()
     if user_text:
-        gem_text = await _call_gemini(
-            [
-                {
-                    "text": (
-                        f"{system_prompt}\n"
-                        f"User ({user_name}) ne kaha: {user_text}"
-                    )
-                }
-            ]
+        prompt = (
+            f"{base_instruction}\n"
+            f"Recent chat:\n{history}\n"
+            f"Abhi ka message: {user_text}"
         )
+        gem_text = await _call_gemini([{"text": prompt}])
         if gem_text:
+            _chat_history[chat_id].append(("User", user_text))
+            _chat_history[chat_id].append(("Bot", gem_text))
             return gem_text
 
-    return random.choice(
-        [
-            f"Haan {user_name}, sun raha hoon! Bata kya chal raha hai?",
-            "Mast! Aur sunao aaj ka kya plan hai?",
-            "Bilkul, main yahin hoon — bol kya baat karni hai?",
-        ]
-    )
+    return "Haan bol, sun raha hoon."
 
 
 async def send_human_ai_reply(client, message: Message, reply_text: str):
     chat_id = message.chat.id
+    loop = asyncio.get_running_loop()
+    now = loop.time()
 
-    # Random reaction
-    if random.random() < REACTION_CHANCE:
+    # Reaction: बहुत कम और cooldown के साथ
+    last_rx = _last_reaction_at.get(chat_id, 0)
+    if (now - last_rx) >= REACTION_COOLDOWN_SEC and random.random() < REACTION_CHANCE:
         try:
             await client.send_reaction(
                 chat_id=chat_id,
                 message_id=message.id,
                 emoji=random.choice(REACTIONS),
             )
+            _last_reaction_at[chat_id] = now
         except Exception:
             pass
 
-    # Typing indicator + guaranteed reply
+    # Typing indicator
     action = (
         ChatAction.RECORD_AUDIO
         if (message.voice or message.audio)
@@ -215,15 +210,20 @@ async def send_human_ai_reply(client, message: Message, reply_text: str):
     except Exception:
         pass
 
+    # हमेशा सीधे मैसेज पर reply
     try:
-        await message.reply_text(reply_text, quote=True)
+        await client.send_message(
+            chat_id=chat_id,
+            text=reply_text,
+            reply_to_message_id=message.id,
+        )
     except Exception:
-        await client.send_message(chat_id, reply_text)
+        await message.reply_text(reply_text, quote=True)
 
-    # चैट के बीच कभी-कभी अपने pack से random sticker
+    # बीच-बीच में कभी-कभार अपने pack से sticker
     if STICKER_IDS and random.random() < AUTO_STICKER_CHANCE:
         try:
-            await asyncio.sleep(random.uniform(0.6, 1.4))
+            await asyncio.sleep(random.uniform(0.7, 1.5))
             await client.send_sticker(
                 chat_id=chat_id,
                 sticker=random.choice(STICKER_IDS),
@@ -260,13 +260,12 @@ async def ai_chat_handler(client, message: Message):
     text_lower = (message.text or "").lower()
     is_mentioned = bool(
         me.username and f"@{me.username.lower()}" in text_lower
-    ) or any(k in text_lower for k in ("gemini", "ai ", "hi ai", "hey ai"))
+    )
 
     if not (
         is_private
         or is_reply_to_bot
         or is_mentioned
-        or message.sticker
         or message.voice
         or message.video_note
     ):
