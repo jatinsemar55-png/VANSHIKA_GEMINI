@@ -14,42 +14,37 @@ from VanshikaMusic import app
 # SETTINGS
 # ==========================================
 AI_CHAT_ENABLED = True
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+]
 
-# अपने stickers के file_id यहाँ डालो (same sticker echo नहीं होगा)
 STICKER_IDS = [
     # "CAACAgIAAxkBAA...",
 ]
 
 REACTIONS = ["❤", "🔥", "😂", "✨"]
-REACTION_CHANCE = 0.08          # बहुत कम — मुश्किल से कभी-कभार
-REACTION_COOLDOWN_SEC = 60      # 1 मिनट में 1 से ज़्यादा reaction नहीं
-AUTO_STICKER_CHANCE = 0.12      # बीच-बीच में कभी-कभार sticker
-TYPING_DELAY_RANGE = (0.9, 1.8)
+REACTION_CHANCE = 0.20          # 20% मैसेज पर reaction
+REACTION_COOLDOWN_SEC = 25
+AUTO_STICKER_CHANCE = 0.15
+TYPING_DELAY_RANGE = (0.8, 1.6)
 
-# Chat memory (topic समझने के लिए)
-_chat_history: dict[int, deque] = defaultdict(lambda: deque(maxlen=8))
+_chat_history: dict[int, deque] = defaultdict(lambda: deque(maxlen=10))
 _last_reaction_at: dict[int, float] = {}
 
 IGNORED_COMMANDS = [
-    "start",
-    "help",
-    "ping",
-    "play",
-    "vplay",
-    "stream",
-    "pause",
-    "resume",
-    "skip",
-    "stop",
-    "end",
-    "queue",
-    "reload",
-    "admincache",
-    "tagall",
-    "all",
-    "cancel",
+    "start", "help", "ping", "play", "vplay", "stream",
+    "pause", "resume", "skip", "stop", "end", "queue",
+    "reload", "admincache", "tagall", "all", "cancel",
 ]
+
+
+def _get_api_key() -> str:
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_KEY"):
+        val = os.getenv(name, "").strip()
+        if val:
+            return val
+    return ""
 
 
 async def _get_bot_info(client):
@@ -64,38 +59,69 @@ def _build_history_text(chat_id: int) -> str:
     items = list(_chat_history[chat_id])
     if not items:
         return ""
-    lines = [f"{role}: {text}" for role, text in items]
-    return "\n".join(lines)
+    return "\n".join(f"{role}: {text}" for role, text in items)
+
+
+def _smart_fallback(user_text: str, is_voice: bool = False) -> str:
+    t = (user_text or "").lower()
+    if is_voice:
+        return random.choice([
+            "Voice sun liya ✨ par abhi clear samajh nahi aaya, ek baar text mein bata de?",
+            "Awaaz aayi thi 🎧 thoda network/API issue chal raha hai, kya bola tha?",
+        ])
+    if any(w in t for w in ("kya kar", "kya kr", "doing", "wyd")):
+        return random.choice([
+            "Bas yahin chat aur VC sambhal raha hoon ✨ tu bata kya scene hai?",
+            "Chill kar raha hoon 😎 tum sunao kya chal raha hai?",
+        ])
+    if any(w in t for w in ("kaise ho", "kaisi ho", "how are", "haal")):
+        return random.choice([
+            "Ekdam mast hoon 🔥 tu bata kaisa hai?",
+            "Badhiya yaar ✨ aaj ka din kaisa ja raha?",
+        ])
+    if any(w in t for w in ("hi", "hello", "hey", "hii")):
+        return random.choice([
+            "Haan ji ✨ bolo kya baat hai?",
+            "Heyy 😊 sun raha hoon, bata?",
+        ])
+    return random.choice([
+        "Sahi baat hai ✨ aur bata aage kya?",
+        "Hmm samajh gaya 😄 ispe tera kya plan hai?",
+        "Mast bola 🔥 thoda aur detail mein bata?",
+    ])
 
 
 async def _call_gemini(parts: list) -> str | None:
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    api_key = _get_api_key()
     if not api_key:
         return None
     try:
         import aiohttp
 
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{GEMINI_MODEL}:generateContent?key={api_key}"
-        )
-        payload = {"contents": [{"parts": parts}]}
         timeout = aiohttp.ClientTimeout(total=25)
+        payload = {"contents": [{"parts": parts}]}
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(url, json=payload) as resp:
-                if resp.status != 200:
-                    return None
-                data = await resp.json()
-                candidates = data.get("candidates") or []
-                if not candidates:
-                    return None
-                resp_parts = (
-                    candidates[0].get("content", {}).get("parts") or []
+            for model in GEMINI_MODELS:
+                url = (
+                    f"https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{model}:generateContent?key={api_key}"
                 )
-                text = "".join(p.get("text", "") for p in resp_parts).strip()
-                return text or None
+                async with session.post(url, json=payload) as resp:
+                    if resp.status != 200:
+                        continue
+                    data = await resp.json()
+                    candidates = data.get("candidates") or []
+                    if not candidates:
+                        continue
+                    resp_parts = (
+                        candidates[0].get("content", {}).get("parts") or []
+                    )
+                    text = "".join(p.get("text", "") for p in resp_parts).strip()
+                    if text:
+                        return text
     except Exception:
         return None
+    return None
 
 
 async def generate_ai_reply(client, message: Message) -> str:
@@ -103,10 +129,9 @@ async def generate_ai_reply(client, message: Message) -> str:
     history = _build_history_text(chat_id)
 
     base_instruction = (
-        "Tum ek normal, natural Hinglish dost jaise baat karte ho. "
-        "User ka naam ya @username baar-baar tag mat karo. "
-        "Over-the-top emojis mat lagao. Pichli chat ka context samajh kar "
-        "seedha, short aur relatable jawab do."
+        "Tum ek friendly, natural Hinglish dost ho (Gemini Music). "
+        "Seedha reply do, baar-baar @username mat likho, aur reply mein "
+        "1-2 natural emojis bhi use karo. Context ke hisaab se jawab do."
     )
 
     media_obj = (
@@ -127,39 +152,47 @@ async def generate_ai_reply(client, message: Message) -> str:
                     if hasattr(media_bytes, "getvalue")
                     else bytes(media_bytes)
                 )
-                b64_data = base64.b64encode(raw).decode("utf-8")
-                prompt = (
-                    f"{base_instruction}\n"
-                    f"Context:\n{history}\n"
-                    "Voice/video ki baat sun kar natural reply do."
-                )
-                gem_text = await _call_gemini(
-                    [
-                        {"text": prompt},
-                        {
-                            "inline_data": {
-                                "mime_type": mime_type,
-                                "data": b64_data,
-                            }
-                        },
-                    ]
-                )
-                if gem_text:
-                    _chat_history[chat_id].append(("User", "[voice/video]"))
-                    _chat_history[chat_id].append(("Bot", gem_text))
-                    return gem_text
+                if raw:
+                    b64_data = base64.b64encode(raw).decode("utf-8")
+                    prompt = (
+                        f"{base_instruction}\n"
+                        f"Context:\n{history}\n"
+                        "Is voice/video ki baat sun kar natural reply do."
+                    )
+                    gem_text = await _call_gemini(
+                        [
+                            {"text": prompt},
+                            {
+                                "inline_data": {
+                                    "mime_type": mime_type,
+                                    "data": b64_data,
+                                }
+                            },
+                        ]
+                    )
+                    if gem_text:
+                        _chat_history[chat_id].append(("User", "[voice/video]"))
+                        _chat_history[chat_id].append(("Bot", gem_text))
+                        return gem_text
         except Exception:
             pass
-        return "Awaaz thodi clear nahi aayi, ek baar phir bolna?"
+
+        reply = _smart_fallback("", is_voice=True)
+        _chat_history[chat_id].append(("User", "[voice/video]"))
+        _chat_history[chat_id].append(("Bot", reply))
+        return reply
 
     if message.sticker:
         prompt = (
             f"{base_instruction}\n"
             f"Context:\n{history}\n"
-            "User ne sticker bheja hai. Bas ek normal, short reaction-style line do."
+            "User ne sticker bheja hai. Short, funny Hinglish reply do."
         )
         gem_text = await _call_gemini([{"text": prompt}])
-        reply = gem_text or "Haha sahi hai"
+        reply = gem_text or random.choice([
+            "Haha mast sticker tha 😂",
+            "Yeh wala sahi laga ✨",
+        ])
         _chat_history[chat_id].append(("User", "[sticker]"))
         _chat_history[chat_id].append(("Bot", reply))
         return reply
@@ -169,36 +202,39 @@ async def generate_ai_reply(client, message: Message) -> str:
         prompt = (
             f"{base_instruction}\n"
             f"Recent chat:\n{history}\n"
-            f"Abhi ka message: {user_text}"
+            f"Message: {user_text}"
         )
         gem_text = await _call_gemini([{"text": prompt}])
-        if gem_text:
-            _chat_history[chat_id].append(("User", user_text))
-            _chat_history[chat_id].append(("Bot", gem_text))
-            return gem_text
+        reply = gem_text or _smart_fallback(user_text, is_voice=False)
+        _chat_history[chat_id].append(("User", user_text))
+        _chat_history[chat_id].append(("Bot", reply))
+        return reply
 
-    return "Haan bol, sun raha hoon."
+    return _smart_fallback("", is_voice=False)
+
+
+async def _try_react(client, chat_id: int, message_id: int):
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    if (now - _last_reaction_at.get(chat_id, 0)) < REACTION_COOLDOWN_SEC:
+        return
+    if random.random() >= REACTION_CHANCE:
+        return
+
+    emoji = random.choice(REACTIONS)
+    try:
+        if hasattr(client, "send_reaction"):
+            await client.send_reaction(chat_id, message_id, emoji)
+            _last_reaction_at[chat_id] = now
+    except Exception:
+        pass
 
 
 async def send_human_ai_reply(client, message: Message, reply_text: str):
     chat_id = message.chat.id
-    loop = asyncio.get_running_loop()
-    now = loop.time()
 
-    # Reaction: बहुत कम और cooldown के साथ
-    last_rx = _last_reaction_at.get(chat_id, 0)
-    if (now - last_rx) >= REACTION_COOLDOWN_SEC and random.random() < REACTION_CHANCE:
-        try:
-            await client.send_reaction(
-                chat_id=chat_id,
-                message_id=message.id,
-                emoji=random.choice(REACTIONS),
-            )
-            _last_reaction_at[chat_id] = now
-        except Exception:
-            pass
+    await _try_react(client, chat_id, message.id)
 
-    # Typing indicator
     action = (
         ChatAction.RECORD_AUDIO
         if (message.voice or message.audio)
@@ -210,7 +246,6 @@ async def send_human_ai_reply(client, message: Message, reply_text: str):
     except Exception:
         pass
 
-    # हमेशा सीधे मैसेज पर reply
     try:
         await client.send_message(
             chat_id=chat_id,
@@ -220,7 +255,6 @@ async def send_human_ai_reply(client, message: Message, reply_text: str):
     except Exception:
         await message.reply_text(reply_text, quote=True)
 
-    # बीच-बीच में कभी-कभार अपने pack से sticker
     if STICKER_IDS and random.random() < AUTO_STICKER_CHANCE:
         try:
             await asyncio.sleep(random.uniform(0.7, 1.5))
@@ -273,4 +307,3 @@ async def ai_chat_handler(client, message: Message):
 
     reply_text = await generate_ai_reply(client, message)
     await send_human_ai_reply(client, message, reply_text)
-    
