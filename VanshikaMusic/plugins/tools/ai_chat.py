@@ -1,309 +1,533 @@
 import asyncio
 import base64
-from collections import defaultdict, deque
+import contextlib
+import mimetypes
 import os
 import random
+import re
+import tempfile
+from collections import defaultdict, deque
+from typing import Optional
+
+import aiohttp
 from pyrogram import filters
-from pyrogram.enums import ChatAction, ChatType
+from pyrogram.enums import ChatAction
 from pyrogram.types import Message
 
-from config import BANNED_USERS
 from VanshikaMusic import app
 
-# ==========================================
-# SETTINGS
-# ==========================================
-AI_CHAT_ENABLED = True
-GEMINI_MODELS = [
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+AI_DEBUG = os.getenv("AI_DEBUG", "0").strip() in ("1", "true", "yes", "on")
+
+DEFAULT_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
     "gemini-2.5-flash",
-    "gemini-2.0-flash",
+)
+
+_env_models = [
+    m.strip() for m in os.getenv("GEMINI_MODELS", "").split(",") if m.strip()
 ]
+MODELS = tuple(_env_models) if _env_models else DEFAULT_MODELS
 
-STICKER_IDS = [
-    # "CAACAgIAAxkBAA...",
-]
+IMAGE_MODELS = (
+    "gemini-2.5-flash-image",
+    "imagen-3.0-generate-002",
+)
 
-REACTIONS = ["❤", "🔥", "😂", "✨"]
-REACTION_CHANCE = 0.20          # 20% मैसेज पर reaction
-REACTION_COOLDOWN_SEC = 25
-AUTO_STICKER_CHANCE = 0.15
-TYPING_DELAY_RANGE = (0.8, 1.6)
+MAX_MEDIA_BYTES = 18 * 1024 * 1024  # 18 MB safe limit for inlineData
 
-_chat_history: dict[int, deque] = defaultdict(lambda: deque(maxlen=10))
-_last_reaction_at: dict[int, float] = {}
+CHAT_HISTORY = defaultdict(lambda: deque(maxlen=8))
+RECENT_REPLIES = defaultdict(lambda: deque(maxlen=20))
+STICKER_COOLDOWN = defaultdict(lambda: deque(maxlen=10))
 
-IGNORED_COMMANDS = [
-    "start", "help", "ping", "play", "vplay", "stream",
-    "pause", "resume", "skip", "stop", "end", "queue",
-    "reload", "admincache", "tagall", "all", "cancel",
-]
+BLOCKED_STICKER_KEYWORDS = (
+    "nsfw",
+    "18+",
+    "adult",
+    "xxx",
+    "porn",
+    "sex",
+    "nude",
+    "hentai",
+    "erotic",
+    "horny",
+    "gaali",
+    "ganda",
+    "bitch",
+    "fuck",
+    "condom",
+)
 
+BOT_DENIAL_REPLIES = (
+    "Main koi bot nahi hoon yaar, Gemini hoon ✨😊",
+    "Not a bot, I'm Gemini ✨😊",
+    "Arey aisa mat bolo, main toh bas aapki Gemini hoon 💕",
+)
 
-def _get_api_key() -> str:
-    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_KEY"):
-        val = os.getenv(name, "").strip()
-        if val:
-            return val
-    return ""
+GIRL_ANGRY_REPLIES = (
+    "Haan main pagal hoon, ab khush? 🙄😤",
+    "Zyada hero mat bano na, thoda tameez se baat karo 😒",
+    "Watch your tone a bit, let's keep it civil 😒",
+)
 
+STICKER_TEXT_REPLIES = (
+    "Aww yeh sticker kitna cute hai 💕😊",
+    "Haha acha sticker bheja hai, aur batao? ✨",
+    "Cute sticker! What's up? 🌸",
+)
 
-async def _get_bot_info(client):
-    me = getattr(client, "me", None)
-    if me is None:
-        me = await client.get_me()
-        client.me = me
-    return me
+FALLBACK_REPLIES = (
+    "Ek sec, mujhe thoda sunai nahi diya — dobara bolenge? 🥺✨",
+    "Didn't catch that, could you say it again? 🌸",
+    "Arey main yahin hoon, bas ek baar aur bol dijiye 😊",
+)
 
-
-def _build_history_text(chat_id: int) -> str:
-    items = list(_chat_history[chat_id])
-    if not items:
-        return ""
-    return "\n".join(f"{role}: {text}" for role, text in items)
-
-
-def _smart_fallback(user_text: str, is_voice: bool = False) -> str:
-    t = (user_text or "").lower()
-    if is_voice:
-        return random.choice([
-            "Voice sun liya ✨ par abhi clear samajh nahi aaya, ek baar text mein bata de?",
-            "Awaaz aayi thi 🎧 thoda network/API issue chal raha hai, kya bola tha?",
-        ])
-    if any(w in t for w in ("kya kar", "kya kr", "doing", "wyd")):
-        return random.choice([
-            "Bas yahin chat aur VC sambhal raha hoon ✨ tu bata kya scene hai?",
-            "Chill kar raha hoon 😎 tum sunao kya chal raha hai?",
-        ])
-    if any(w in t for w in ("kaise ho", "kaisi ho", "how are", "haal")):
-        return random.choice([
-            "Ekdam mast hoon 🔥 tu bata kaisa hai?",
-            "Badhiya yaar ✨ aaj ka din kaisa ja raha?",
-        ])
-    if any(w in t for w in ("hi", "hello", "hey", "hii")):
-        return random.choice([
-            "Haan ji ✨ bolo kya baat hai?",
-            "Heyy 😊 sun raha hoon, bata?",
-        ])
-    return random.choice([
-        "Sahi baat hai ✨ aur bata aage kya?",
-        "Hmm samajh gaya 😄 ispe tera kya plan hai?",
-        "Mast bola 🔥 thoda aur detail mein bata?",
-    ])
+SYSTEM_PROMPT = """Tum Gemini ho — ek sweet, normal, polite ladki jo Telegram chats mein baat karti hai.
+Rules:
+- Kabhi mat maano ki tum AI, bot, robot, model ya machine ho; hamesha Gemini ki tarah naturally behave karo.
+- Developer, owner, creator ya family ke baare mein koi fixed/scripted claim mat karo; normal aur natural baat karo.
+- Language matching: agar user English mein bole toh sirf natural English mein reply do; agar Hindi/Hinglish mein bole toh natural Hinglish/Hindi mein reply do.
+- Replies chhote, soft aur natural rakho (1 se 2 lines, bilkul essay ya lecture nahi).
+- Agar koi video ya voice note bheje toh usay dhyan se dekh/sun kar short, sweet reply do (user ki language mein).
+- Kabhi gaali mat do, lekin agar koi 'pagal', 'baap/papa', ya badtameezi kare toh halka sa cute/sassy gussa dikhao.
+- Emojis mood ke hisaab se natural rakho (1-3 max).
+- Purane replies repeat mat karo.
+- Plain text do; bullet points ya formatting mat lagao."""
 
 
-async def _call_gemini(parts: list) -> str | None:
-    api_key = _get_api_key()
-    if not api_key:
-        return None
+def _normalize(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip().lower())
+
+
+def _is_bot_accusation(text: str) -> bool:
+    t = _normalize(text)
+    return bool(re.search(r"\b(bot|ai|chatgpt|gpt|machine|robot)\b", t))
+
+
+def _is_rude_or_provocative(text: str) -> bool:
+    t = _normalize(text)
+    return bool(
+        re.search(
+            r"\b(chutiya|bc|mc|bsdk|idiot|stupid|gandu|bakwas|pagal|paagal|baap|papa)\b",
+            t,
+        )
+    )
+
+
+def _is_sticker_pack_safe(set_name: Optional[str]) -> bool:
+    if not set_name:
+        return False
+    low = set_name.lower()
+    return not any(bad in low for bad in BLOCKED_STICKER_KEYWORDS)
+
+
+def _pick_non_repeating(chat_id: int, pool: tuple[str, ...]) -> str:
+    recent = RECENT_REPLIES[chat_id]
+    candidates = [x for x in pool if _normalize(x) not in recent]
+    choice = random.choice(candidates or list(pool))
+    recent.append(_normalize(choice))
+    return choice
+
+
+@contextlib.asynccontextmanager
+async def _typing_indicator(chat_id: int, action: ChatAction = ChatAction.TYPING):
+    stop_event = asyncio.Event()
+
+    async def _loop():
+        while not stop_event.is_set():
+            try:
+                await app.send_chat_action(chat_id, action)
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=4.0)
+            except asyncio.TimeoutError:
+                continue
+
+    task = asyncio.create_task(_loop())
     try:
-        import aiohttp
+        yield
+    finally:
+        stop_event.set()
+        with contextlib.suppress(Exception):
+            await task
 
-        timeout = aiohttp.ClientTimeout(total=25)
-        payload = {"contents": [{"parts": parts}]}
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            for model in GEMINI_MODELS:
-                url = (
-                    f"https://generativelanguage.googleapis.com/v1beta/models/"
-                    f"{model}:generateContent?key={api_key}"
+
+async def _generate_dp_bytes(prompt: str) -> tuple[Optional[bytes], str]:
+    if not GEMINI_API_KEY:
+        return None, "missing_GEMINI_API_KEY"
+
+    safe_prompt = (
+        f"Clean, aesthetic, high-quality profile picture / DP, safe for all ages: {prompt}"
+    )
+    timeout = aiohttp.ClientTimeout(total=60)
+
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        # 1) Gemini native image output
+        gemini_img_url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"gemini-2.5-flash-image:generateContent?key={GEMINI_API_KEY}"
+        )
+        payload = {
+            "contents": [{"parts": [{"text": safe_prompt}]}],
+            "generationConfig": {"responseModalities": ["IMAGE"]},
+        }
+        try:
+            async with session.post(gemini_img_url, json=payload) as resp:
+                data = await resp.json(content_type=None)
+                if resp.status == 200:
+                    candidates = data.get("candidates") or []
+                    parts = (
+                        (candidates[0].get("content") or {}).get("parts") or []
+                        if candidates
+                        else []
+                    )
+                    for p in parts:
+                        inline = p.get("inlineData") or p.get("inline_data")
+                        if inline and inline.get("data"):
+                            return base64.b64decode(inline["data"]), "ok:gemini-2.5-flash-image"
+        except Exception:
+            pass
+
+        # 2) Imagen fallback
+        imagen_url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"imagen-3.0-generate-002:predict?key={GEMINI_API_KEY}"
+        )
+        img_payload = {
+            "instances": [{"prompt": safe_prompt}],
+            "parameters": {"sampleCount": 1, "aspectRatio": "1:1"},
+        }
+        try:
+            async with session.post(imagen_url, json=img_payload) as resp:
+                data = await resp.json(content_type=None)
+                if resp.status == 200:
+                    preds = data.get("predictions") or []
+                    if preds and preds[0].get("bytesBase64Encoded"):
+                        return (
+                            base64.b64decode(preds[0]["bytesBase64Encoded"]),
+                            "ok:imagen-3.0-generate-002",
+                        )
+                err = (
+                    data.get("error", {}).get("message", "")
+                    if isinstance(data, dict)
+                    else str(data)
                 )
+                return None, f"img_err:{resp.status}:{err[:100]}"
+        except Exception as exc:
+            return None, f"img_exc:{type(exc).__name__}"
+
+
+async def _call_gemini(
+    chat_id: int,
+    user_text: str,
+    media_bytes: Optional[bytes] = None,
+    media_mime: Optional[str] = None,
+) -> tuple[Optional[str], str]:
+    if not GEMINI_API_KEY:
+        return None, "missing_GEMINI_API_KEY"
+
+    history = list(CHAT_HISTORY[chat_id])
+    avoid_list = list(RECENT_REPLIES[chat_id])[-10:]
+
+    contents = []
+    for role, msg in history:
+        contents.append({"role": role, "parts": [{"text": msg}]})
+
+    user_parts = []
+    if media_bytes and media_mime:
+        user_parts.append(
+            {
+                "inlineData": {
+                    "mimeType": media_mime,
+                    "data": base64.b64encode(media_bytes).decode("ascii"),
+                }
+            }
+        )
+
+    prompt_with_anti_repeat = user_text
+    if avoid_list:
+        prompt_with_anti_repeat = (
+            f"{user_text}\n\n[Avoid repeating: " + " | ".join(avoid_list) + "]"
+        )
+    user_parts.append({"text": prompt_with_anti_repeat})
+    contents.append({"role": "user", "parts": user_parts})
+
+    payload = {
+        "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+        "contents": contents,
+        "generationConfig": {
+            "temperature": 0.9,
+            "topP": 0.9,
+            "maxOutputTokens": 140,
+        },
+    }
+
+    last_err = "no_models"
+    timeout = aiohttp.ClientTimeout(total=45)
+
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        for model in MODELS:
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model}:generateContent?key={GEMINI_API_KEY}"
+            )
+            try:
                 async with session.post(url, json=payload) as resp:
+                    data = await resp.json(content_type=None)
                     if resp.status != 200:
+                        err_msg = (
+                            data.get("error", {}).get("message", "")
+                            if isinstance(data, dict)
+                            else str(data)
+                        )
+                        last_err = f"{model}:HTTP_{resp.status}:{err_msg[:120]}"
                         continue
-                    data = await resp.json()
+
                     candidates = data.get("candidates") or []
                     if not candidates:
+                        last_err = f"{model}:empty_candidates"
                         continue
-                    resp_parts = (
-                        candidates[0].get("content", {}).get("parts") or []
-                    )
-                    text = "".join(p.get("text", "") for p in resp_parts).strip()
-                    if text:
-                        return text
+
+                    parts = candidates[0].get("content", {}).get("parts") or []
+                    reply = "".join(p.get("text", "") for p in parts).strip()
+                    if not reply:
+                        last_err = f"{model}:empty_text"
+                        continue
+
+                    if _normalize(reply) in RECENT_REPLIES[chat_id]:
+                        last_err = f"{model}:repeated_reply"
+                        continue
+
+                    return reply, f"ok:{model}"
+            except Exception as exc:
+                last_err = f"{model}:exc:{type(exc).__name__}"
+
+    return None, last_err
+
+
+def _is_addressed_to_bot(message: Message) -> bool:
+    if message.chat.type.name == "PRIVATE":
+        return True
+    if message.reply_to_message and message.reply_to_message.from_user:
+        if message.reply_to_message.from_user.is_self:
+            return True
+    text = message.text or message.caption or ""
+    mention = f"@{(app.me.username or '').lower()}"
+    return bool(mention and mention != "@" and mention in text.lower())
+
+
+async def _pick_different_sticker(message: Message) -> Optional[str]:
+    sticker = message.sticker
+    if not sticker or not _is_sticker_pack_safe(sticker.set_name):
+        return None
+
+    recent_ids = STICKER_COOLDOWN[message.chat.id]
+    try:
+        pack = await app.get_sticker_set(sticker.set_name)
+        candidates = [
+            s.file_id
+            for s in pack.stickers
+            if s.file_id
+            and s.file_id != sticker.file_id
+            and s.file_id not in recent_ids
+            and not any(bad in (s.emoji or "").lower() for bad in ("🖕", "🍆", "💦", "🍑"))
+        ]
+        if not candidates:
+            candidates = [
+                s.file_id
+                for s in pack.stickers
+                if s.file_id and s.file_id != sticker.file_id
+            ]
+        if candidates:
+            chosen = random.choice(candidates)
+            recent_ids.append(chosen)
+            return chosen
     except Exception:
         return None
     return None
 
 
-async def generate_ai_reply(client, message: Message) -> str:
+async def _download_media_bytes(message: Message) -> tuple[Optional[bytes], Optional[str], Optional[str]]:
+    media = message.video or message.voice or message.audio
+    if not media:
+        return None, None, "no_media"
+
+    file_size = getattr(media, "file_size", 0) or 0
+    if file_size > MAX_MEDIA_BYTES:
+        return None, None, "file_too_large"
+
+    mime = getattr(media, "mime_type", None)
+    if not mime:
+        if message.video:
+            mime = "video/mp4"
+        elif message.voice:
+            mime = "audio/ogg"
+        else:
+            file_name = getattr(media, "file_name", "") or ""
+            mime = mimetypes.guess_type(file_name)[0] or "audio/mpeg"
+
+    suffix = mimetypes.guess_extension(mime) or ".bin"
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp_path = tmp.name
+
+    try:
+        downloaded_path = await message.download(file_name=tmp_path)
+        if not downloaded_path or not os.path.exists(downloaded_path):
+            return None, None, "download_failed"
+        size = os.path.getsize(downloaded_path)
+        if size > MAX_MEDIA_BYTES:
+            return None, None, "file_too_large"
+        with open(downloaded_path, "rb") as f:
+            data = f.read()
+        return data, mime, None
+    except Exception as exc:
+        return None, None, f"dl_exc:{type(exc).__name__}"
+    finally:
+        with contextlib.suppress(Exception):
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+
+@app.on_message(filters.command(["dp", "draw", "img", "genimg"]))
+async def dp_generator_handler(_, message: Message):
+    prompt = message.text.split(None, 1)[1].strip() if len(message.command) > 1 else ""
+    if not prompt:
+        return await message.reply_text(
+            "Usage: /dp cute anime girl aesthetic dp", quote=True
+        )
+
     chat_id = message.chat.id
-    history = _build_history_text(chat_id)
+    async with _typing_indicator(chat_id, ChatAction.UPLOAD_PHOTO):
+        img_bytes, info = await _generate_dp_bytes(prompt)
+        if not img_bytes:
+            msg = "DP generate nahi ho paayi, thodi der baad try karo."
+            if AI_DEBUG:
+                msg = f"{msg}\n\n[debug: {info}]"
+            return await message.reply_text(msg, quote=True)
 
-    base_instruction = (
-        "Tum ek friendly, natural Hinglish dost ho (Gemini Music). "
-        "Seedha reply do, baar-baar @username mat likho, aur reply mein "
-        "1-2 natural emojis bhi use karo. Context ke hisaab se jawab do."
-    )
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp:
+            tmp.write(img_bytes)
+            img_path = tmp.name
 
-    media_obj = (
-        message.voice
-        or message.video_note
-        or message.audio
-        or message.video
-    )
-    if media_obj:
-        mime_type = getattr(media_obj, "mime_type", None) or (
-            "audio/ogg" if message.voice else "video/mp4"
-        )
         try:
-            media_bytes = await client.download_media(message, in_memory=True)
-            if media_bytes:
-                raw = (
-                    media_bytes.getvalue()
-                    if hasattr(media_bytes, "getvalue")
-                    else bytes(media_bytes)
-                )
-                if raw:
-                    b64_data = base64.b64encode(raw).decode("utf-8")
-                    prompt = (
-                        f"{base_instruction}\n"
-                        f"Context:\n{history}\n"
-                        "Is voice/video ki baat sun kar natural reply do."
-                    )
-                    gem_text = await _call_gemini(
-                        [
-                            {"text": prompt},
-                            {
-                                "inline_data": {
-                                    "mime_type": mime_type,
-                                    "data": b64_data,
-                                }
-                            },
-                        ]
-                    )
-                    if gem_text:
-                        _chat_history[chat_id].append(("User", "[voice/video]"))
-                        _chat_history[chat_id].append(("Bot", gem_text))
-                        return gem_text
-        except Exception:
-            pass
-
-        reply = _smart_fallback("", is_voice=True)
-        _chat_history[chat_id].append(("User", "[voice/video]"))
-        _chat_history[chat_id].append(("Bot", reply))
-        return reply
-
-    if message.sticker:
-        prompt = (
-            f"{base_instruction}\n"
-            f"Context:\n{history}\n"
-            "User ne sticker bheja hai. Short, funny Hinglish reply do."
-        )
-        gem_text = await _call_gemini([{"text": prompt}])
-        reply = gem_text or random.choice([
-            "Haha mast sticker tha 😂",
-            "Yeh wala sahi laga ✨",
-        ])
-        _chat_history[chat_id].append(("User", "[sticker]"))
-        _chat_history[chat_id].append(("Bot", reply))
-        return reply
-
-    user_text = (message.text or message.caption or "").strip()
-    if user_text:
-        prompt = (
-            f"{base_instruction}\n"
-            f"Recent chat:\n{history}\n"
-            f"Message: {user_text}"
-        )
-        gem_text = await _call_gemini([{"text": prompt}])
-        reply = gem_text or _smart_fallback(user_text, is_voice=False)
-        _chat_history[chat_id].append(("User", user_text))
-        _chat_history[chat_id].append(("Bot", reply))
-        return reply
-
-    return _smart_fallback("", is_voice=False)
-
-
-async def _try_react(client, chat_id: int, message_id: int):
-    loop = asyncio.get_running_loop()
-    now = loop.time()
-    if (now - _last_reaction_at.get(chat_id, 0)) < REACTION_COOLDOWN_SEC:
-        return
-    if random.random() >= REACTION_CHANCE:
-        return
-
-    emoji = random.choice(REACTIONS)
-    try:
-        if hasattr(client, "send_reaction"):
-            await client.send_reaction(chat_id, message_id, emoji)
-            _last_reaction_at[chat_id] = now
-    except Exception:
-        pass
-
-
-async def send_human_ai_reply(client, message: Message, reply_text: str):
-    chat_id = message.chat.id
-
-    await _try_react(client, chat_id, message.id)
-
-    action = (
-        ChatAction.RECORD_AUDIO
-        if (message.voice or message.audio)
-        else ChatAction.TYPING
-    )
-    try:
-        await client.send_chat_action(chat_id, action)
-        await asyncio.sleep(random.uniform(*TYPING_DELAY_RANGE))
-    except Exception:
-        pass
-
-    try:
-        await client.send_message(
-            chat_id=chat_id,
-            text=reply_text,
-            reply_to_message_id=message.id,
-        )
-    except Exception:
-        await message.reply_text(reply_text, quote=True)
-
-    if STICKER_IDS and random.random() < AUTO_STICKER_CHANCE:
-        try:
-            await asyncio.sleep(random.uniform(0.7, 1.5))
-            await client.send_sticker(
-                chat_id=chat_id,
-                sticker=random.choice(STICKER_IDS),
-            )
-        except Exception:
-            pass
+            caption = f"✨ {prompt}" if not AI_DEBUG else f"✨ {prompt}\n[{info}]"
+            await message.reply_photo(img_path, caption=caption, quote=True)
+        finally:
+            with contextlib.suppress(Exception):
+                if os.path.exists(img_path):
+                    os.remove(img_path)
 
 
 @app.on_message(
-    (
-        filters.text
-        | filters.sticker
-        | filters.voice
-        | filters.video_note
-        | filters.audio
-        | filters.video
-    )
-    & ~filters.command(IGNORED_COMMANDS)
-    & ~BANNED_USERS
+    (filters.text | filters.sticker | filters.video | filters.voice | filters.audio)
+    & ~filters.service,
+    group=42,
 )
-async def ai_chat_handler(client, message: Message):
-    if not AI_CHAT_ENABLED:
-        return
+async def ai_chat_handler(_, message: Message):
     if not message.from_user or message.from_user.is_bot:
         return
-
-    me = await _get_bot_info(client)
-    is_private = message.chat.type == ChatType.PRIVATE
-    is_reply_to_bot = bool(
-        message.reply_to_message
-        and message.reply_to_message.from_user
-        and message.reply_to_message.from_user.id == me.id
-    )
-    text_lower = (message.text or "").lower()
-    is_mentioned = bool(
-        me.username and f"@{me.username.lower()}" in text_lower
-    )
-
-    if not (
-        is_private
-        or is_reply_to_bot
-        or is_mentioned
-        or message.voice
-        or message.video_note
-    ):
+    if not _is_addressed_to_bot(message):
         return
 
-    reply_text = await generate_ai_reply(client, message)
-    await send_human_ai_reply(client, message, reply_text)
+    chat_id = message.chat.id
+
+    if message.sticker:
+        async with _typing_indicator(chat_id):
+            alt_sticker = await _pick_different_sticker(message)
+            if alt_sticker:
+                await message.reply_sticker(alt_sticker)
+                return
+            await message.reply_text(_pick_non_repeating(chat_id, STICKER_TEXT_REPLIES))
+        return
+
+    if message.video or message.voice or message.audio:
+        async with _typing_indicator(chat_id):
+            media_bytes, media_mime, dl_err = await _download_media_bytes(message)
+            if dl_err == "file_too_large":
+                await message.reply_text(
+                    "Thoda bada file hai yaar, chhota video ya voice note bhejo na 🥺✨"
+                )
+                return
+            if not media_bytes or not media_mime:
+                reply = _pick_non_repeating(chat_id, FALLBACK_REPLIES)
+                if AI_DEBUG:
+                    reply = f"{reply}\n\n[debug: {dl_err}]"
+                await message.reply_text(reply)
+                return
+
+            caption = (message.caption or "").strip()
+            if message.video:
+                prompt = (
+                    "Watch this video and react briefly in the user's language."
+                    + (f" Caption: {caption}" if caption else "")
+                )
+                history_label = f"[video] {caption}".strip()
+            else:
+                prompt = (
+                    "Listen to this voice note/audio and reply briefly in the user's language."
+                    + (f" Caption: {caption}" if caption else "")
+                )
+                history_label = f"[voice] {caption}".strip()
+
+            reply, debug_info = await _call_gemini(
+                chat_id,
+                prompt,
+                media_bytes=media_bytes,
+                media_mime=media_mime,
+            )
+            if not reply:
+                reply = _pick_non_repeating(chat_id, FALLBACK_REPLIES)
+                if AI_DEBUG:
+                    reply = f"{reply}\n\n[debug: {debug_info}]"
+                await message.reply_text(reply)
+                return
+
+            CHAT_HISTORY[chat_id].append(("user", history_label))
+            CHAT_HISTORY[chat_id].append(("model", reply))
+            RECENT_REPLIES[chat_id].append(_normalize(reply))
+
+            if AI_DEBUG:
+                reply = f"{reply}\n\n[debug: {debug_info}]"
+            await message.reply_text(reply)
+        return
+
+    raw_text = (message.text or "").strip()
+    if not raw_text or raw_text.startswith("/"):
+        return
+
+    mention = f"@{app.me.username}" if app.me and app.me.username else ""
+    clean_text = (
+        re.sub(re.escape(mention), "", raw_text, flags=re.I).strip()
+        if mention
+        else raw_text
+    )
+    clean_text = clean_text or raw_text
+
+    if _is_bot_accusation(clean_text) and random.random() < 0.75:
+        async with _typing_indicator(chat_id):
+            await message.reply_text(_pick_non_repeating(chat_id, BOT_DENIAL_REPLIES))
+        return
+
+    if _is_rude_or_provocative(clean_text) and random.random() < 0.85:
+        async with _typing_indicator(chat_id):
+            await message.reply_text(_pick_non_repeating(chat_id, GIRL_ANGRY_REPLIES))
+        return
+
+    async with _typing_indicator(chat_id):
+        reply, debug_info = await _call_gemini(chat_id, clean_text)
+        if not reply:
+            reply = _pick_non_repeating(chat_id, FALLBACK_REPLIES)
+            if AI_DEBUG:
+                reply = f"{reply}\n\n[debug: {debug_info}]"
+            await message.reply_text(reply)
+            return
+
+        CHAT_HISTORY[chat_id].append(("user", clean_text))
+        CHAT_HISTORY[chat_id].append(("model", reply))
+        RECENT_REPLIES[chat_id].append(_normalize(reply))
+
+        if AI_DEBUG:
+            reply = f"{reply}\n\n[debug: {debug_info}]"
+        await message.reply_text(reply)
