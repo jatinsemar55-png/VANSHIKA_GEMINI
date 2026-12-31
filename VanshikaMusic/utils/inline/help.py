@@ -35,24 +35,45 @@ def _btn(text, emoji_id=None, **kwargs):
     return InlineKeyboardButton(text=text, **kwargs)
 
 
+def help_category_markup(_, START: Union[bool, int] = None):
+    back_cb = "settings_back_helper" if START else "close"
+    return InlineKeyboardMarkup(
+        [
+            [
+                _btn(
+                    text="MUSIC",
+                    emoji_id="5222472119295684375",
+                    callback_data="help_cat music",
+                    style=ButtonStyle.SUCCESS,
+                ),
+                _btn(
+                    text="MΛNΛGEMENT",
+                    emoji_id="5116380246626534280",
+                    callback_data="help_cat management",
+                    style=ButtonStyle.PRIMARY,
+                ),
+            ],
+            [
+                _btn(
+                    text="• BΛCK TO HOME •",
+                    emoji_id="4904862405902730286" if START else "5122933683820430249",
+                    callback_data=back_cb,
+                    style=ButtonStyle.DANGER if not START else auto_color(),
+                )
+            ],
+        ]
+    )
+
+
 def help_pannel(_, START: Union[bool, int] = None):
-    first = [
+    back_row = [
         _btn(
-            text=_["CLOSE_BUTTON"],
-            emoji_id="5122933683820430249",
-            callback_data="close",
-            style=ButtonStyle.DANGER,
+            text="• BΛCK •",
+            emoji_id="4904862405902730286",
+            callback_data="help_cat menu",
+            style=auto_color(),
         )
     ]
-    second = [
-        _btn(
-            text=_["BACK_BUTTON"],
-            emoji_id="4904862405902730286",
-            callback_data="settingsback_helper",
-            style=auto_color(),
-        ),
-    ]
-    mark = second if START else first
     upl = InlineKeyboardMarkup(
         [
             [
@@ -155,10 +176,54 @@ def help_pannel(_, START: Union[bool, int] = None):
                     style=auto_color(),
                 ),
             ],
-            mark,
+            back_row,
         ]
     )
     return upl
+
+
+def help_management_markup(_, START: Union[bool, int] = None):
+    rows = [
+        [
+            _btn(text="• ACTION •", callback_data="mgmt_cat action", style=auto_color()),
+            _btn(text="• ANTI-FLOOD •", callback_data="mgmt_cat antiflood", style=auto_color()),
+            _btn(text="• APPROVAL •", callback_data="mgmt_cat approval", style=auto_color()),
+        ],
+        [
+            _btn(text="• CHAT-GPT •", callback_data="mgmt_cat chatgpt", style=auto_color()),
+            _btn(text="• GITHUB •", callback_data="mgmt_cat github", style=auto_color()),
+            _btn(text="• GROUP •", callback_data="mgmt_cat group", style=auto_color()),
+        ],
+        [
+            _btn(text="• HISTORY •", callback_data="mgmt_cat history", style=auto_color()),
+            _btn(text="• BLACKLIST •", callback_data="mgmt_cat blacklist", style=auto_color()),
+            _btn(text="• PURGE •", callback_data="mgmt_cat purge", style=auto_color()),
+        ],
+        [
+            _btn(text="• STICKER •", callback_data="mgmt_cat sticker", style=auto_color()),
+            _btn(text="• TAG-ALL •", callback_data="mgmt_cat tagall", style=auto_color()),
+            _btn(text="• TOOLS •", callback_data="mgmt_cat tools", style=auto_color()),
+        ],
+        [
+            _btn(text="• VC-TOOLS •", callback_data="mgmt_cat vctools", style=auto_color()),
+            _btn(text="• LOCKS •", callback_data="mgmt_cat locks", style=auto_color()),
+            _btn(text="• WHISPER •", callback_data="mgmt_cat whisper", style=auto_color()),
+        ],
+        [
+            _btn(text="• NIGHT-MODE •", callback_data="mgmt_cat nightmode", style=auto_color()),
+            _btn(text="• INFO •", callback_data="mgmt_cat info", style=auto_color()),
+            _btn(text="• WELCOME •", callback_data="mgmt_cat welcome", style=auto_color()),
+        ],
+        [
+            _btn(
+                text="• BΛCK •",
+                emoji_id="4904862405902730286",
+                callback_data="help_cat menu",
+                style=ButtonStyle.SUCCESS,
+            )
+        ],
+    ]
+    return InlineKeyboardMarkup(rows)
 
 
 def help_back_markup(_):
