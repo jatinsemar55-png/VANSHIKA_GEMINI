@@ -86,6 +86,12 @@ def _build_stream(link: str, video: bool = False, ffmpeg_params: str = None):
     )
 
 
+async def _switch_stream(tgcalls_client, chat_id: int, stream):
+    if hasattr(tgcalls_client, "change_stream"):
+        return await tgcalls_client.change_stream(chat_id, stream)
+    return await tgcalls_client.play(chat_id, stream)
+
+
 def is_autoplay_busy(chat_id: int) -> bool:
     return int(chat_id) in autoplay_busy
 
@@ -1001,7 +1007,7 @@ class Call(PyTgCalls):
             ffmpeg_params=f"-ss {played} -to {duration}",
         )
         if str(db[chat_id][0]["file"]) == str(file_path):
-            await assistant.change_stream(chat_id, stream)
+            await _switch_stream(assistant, chat_id, stream)
         else:
             raise AssistantErr("Umm")
         if str(db[chat_id][0]["file"]) == str(file_path):
@@ -1039,7 +1045,7 @@ class Call(PyTgCalls):
     ):
         assistant = await group_assistant(self, chat_id)
         stream = _build_stream(link, video=bool(video))
-        await assistant.change_stream(chat_id, stream)
+        await _switch_stream(assistant, chat_id, stream)
 
     async def seek_stream(self, chat_id, file_path, to_seek, duration, mode):
         assistant = await group_assistant(self, chat_id)
@@ -1048,7 +1054,7 @@ class Call(PyTgCalls):
             video=mode == "video",
             ffmpeg_params=f"-ss {to_seek} -to {duration}",
         )
-        await assistant.change_stream(chat_id, stream)
+        await _switch_stream(assistant, chat_id, stream)
 
     async def stream_call(self, link):
         assistant = await group_assistant(self, config.LOG_GROUP_ID)
@@ -1120,6 +1126,8 @@ class Call(PyTgCalls):
             except Exception:
                 mystic = None
 
+            target = client if client is not None else await group_assistant(self, chat_id)
+
             for _attempt in range(5):
                 if not await is_active_chat(chat_id):
                     break
@@ -1165,11 +1173,8 @@ class Call(PyTgCalls):
                     break
 
                 try:
-                    if client is not None:
-                        stream = _build_stream(file_path, video=video)
-                        await client.change_stream(chat_id, stream)
-                    else:
-                        await self.skip_stream(chat_id, file_path, video=video)
+                    stream = _build_stream(file_path, video=video)
+                    await _switch_stream(target, chat_id, stream)
                 except Exception as e:
                     LOGGER(__name__).warning(
                         f"Autoplay stream retry ({_attempt + 1}/5) for {next_vid}: {e}"
@@ -1253,12 +1258,13 @@ class Call(PyTgCalls):
     async def change_stream(self, client, chat_id):
         if int(chat_id) in autoplay_busy:
             return
-        check = db.get(chat_id)
+        check = db.get(chat_id) or []
         popped = None
         loop = await get_loop(chat_id)
         try:
             if loop == 0:
-                popped = check.pop(0)
+                if check:
+                    popped = check.pop(0)
             else:
                 loop = loop - 1
                 await set_loop(chat_id, loop)
@@ -1287,14 +1293,13 @@ class Call(PyTgCalls):
                     if played_ok:
                         return
                 await _clear_(chat_id)
-                return await client.leave_call(chat_id)
+                try:
+                    return await client.leave_call(chat_id)
+                except Exception:
+                    return
         except Exception as e:
             LOGGER(__name__).warning(f"change_stream error: {e}")
-            try:
-                await _clear_(chat_id)
-                return await client.leave_call(chat_id)
-            except Exception:
-                return
+            return
         else:
             queued = check[0]["file"]
             language = await get_lang(chat_id)
@@ -1321,7 +1326,7 @@ class Call(PyTgCalls):
                     )
                 stream = _build_stream(link, video=video)
                 try:
-                    await client.change_stream(chat_id, stream)
+                    await _switch_stream(client, chat_id, stream)
                 except Exception:
                     return await app.send_message(
                         original_chat_id,
@@ -1373,7 +1378,7 @@ class Call(PyTgCalls):
                 db[chat_id][0]["file"] = file_path
                 stream = _build_stream(file_path, video=video)
                 try:
-                    await client.change_stream(chat_id, stream)
+                    await _switch_stream(client, chat_id, stream)
                 except Exception as e:
                     LOGGER(__name__).warning(f"Queue stream switch error: {e}")
                     try:
@@ -1416,7 +1421,7 @@ class Call(PyTgCalls):
             elif "index_" in queued:
                 stream = _build_stream(videoid, video=str(streamtype) == "video")
                 try:
-                    await client.change_stream(chat_id, stream)
+                    await _switch_stream(client, chat_id, stream)
                 except Exception:
                     return await app.send_message(
                         original_chat_id,
@@ -1434,7 +1439,7 @@ class Call(PyTgCalls):
             else:
                 stream = _build_stream(queued, video=video)
                 try:
-                    await client.change_stream(chat_id, stream)
+                    await _switch_stream(client, chat_id, stream)
                 except Exception:
                     return await app.send_message(
                         original_chat_id,
