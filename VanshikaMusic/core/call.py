@@ -15,16 +15,14 @@ from typing import Union
 import aiohttp
 from pyrogram import Client
 from pyrogram.types import InlineKeyboardMarkup
-from pytgcalls import PyTgCalls, StreamType
+from pytgcalls import PyTgCalls, filters
 from pytgcalls.exceptions import (
     AlreadyJoinedError,
     NoActiveGroupCall,
     TelegramServerError,
 )
-from pytgcalls.types import Update
-from pytgcalls.types.input_stream import AudioPiped, AudioVideoPiped
-from pytgcalls.types.input_stream.quality import HighQualityAudio, MediumQualityVideo
-from pytgcalls.types.stream import StreamAudioEnded
+from pytgcalls.types import ChatUpdate, MediaStream, Update
+from pytgcalls.types.stream import AudioQuality, VideoQuality
 from youtubesearchpython.__future__ import VideosSearch
 
 import config
@@ -75,6 +73,21 @@ bot_settings_db = mongodb.bot_settings
 _CACHE_CHANNEL_ID = None
 _CACHE_LOADED = False
 _UPLOADING_VIDS = set()
+
+
+def _build_stream(link: str, video: bool = False, ffmpeg_params: str = None):
+    if video:
+        return MediaStream(
+            link,
+            audio_parameters=AudioQuality.HIGH,
+            video_parameters=VideoQuality.HD_720p,
+            ffmpeg_parameters=ffmpeg_params,
+        )
+    return MediaStream(
+        link,
+        audio_parameters=AudioQuality.HIGH,
+        ffmpeg_parameters=ffmpeg_params,
+    )
 
 
 def is_autoplay_busy(chat_id: int) -> bool:
@@ -400,7 +413,6 @@ _MOOD_SEARCH_QUERIES = {
 def _match_mood_text(text: str):
     raw = str(text or "")
     low = raw.lower()
-    # Priority order: distinct languages/genres first, then Bollywood moods
     if re.search(r"[\u0A00-\u0A7F]", raw):
         return "punjabi"
     for mood in (
@@ -654,7 +666,6 @@ def _extract_mix_tracks(data: dict):
 
 
 async def _fetch_youtube_radio_mix(vidid: str):
-    """FREE YouTube Mix Radio (RD + videoId) — returns 20-25 exact same-mood hit songs in 1 call."""
     if not vidid or len(str(vidid)) != 11:
         return []
     url = "https://www.youtube.com/youtubei/v1/next"
@@ -724,7 +735,6 @@ def _filter_candidates(raw_items, vid_hist, title_hist, queued_vids, mood: str):
             dur = "3:30"
             sec = 210
 
-        # Protect language-locked moods from drifting into random songs
         ch_low = channel.lower()
         combined = f"{low_title} {ch_low}"
         if mood == "bhojpuri" and not any(m in combined for m in _MOOD_MARKERS["bhojpuri"]):
@@ -764,12 +774,10 @@ async def _refill_autoplay_buffer(
 
     candidates = []
 
-    # 1. Primary (FREE): YouTube Radio Mix for exact mood/vibe of user's song
     if last_vidid and len(str(last_vidid)) == 11:
         mix_items = await _fetch_youtube_radio_mix(last_vidid)
         candidates = _filter_candidates(mix_items, vid_hist, title_hist, queued_vids, mood)
 
-    # 2. Secondary (1 single search call -> fills 15-20 songs into buffer)
     if len(candidates) < 4:
         mood_queries = _MOOD_SEARCH_QUERIES.get(mood, _MOOD_SEARCH_QUERIES["romantic"])
         used_q = autoplay_used_queries.setdefault((chat_id, mood), set())
@@ -850,15 +858,12 @@ async def _get_autoplay_track(
             return (vid, title, dur, sec)
         return None
 
-    # 1. Try instant memory buffer (0 API calls)
     picked = _pop_valid_from_buffer(strict=True)
 
-    # 2. Refill buffer with strict 200-song history
     if not picked:
         await _refill_autoplay_buffer(chat_id, last_vidid, mood, strict_history=True)
         picked = _pop_valid_from_buffer(strict=True)
 
-    # 3. Unlimited cycle fallback (keep last 20 so recent tracks never repeat)
     if not picked:
         autoplay_history[chat_id] = autoplay_history.get(chat_id, [])[-20:]
         autoplay_title_history[chat_id] = autoplay_title_history.get(chat_id, [])[-20:]
@@ -890,50 +895,35 @@ class Call(PyTgCalls):
             api_hash=config.API_HASH,
             session_string=str(config.STRING1),
         )
-        self.one = PyTgCalls(
-            self.userbot1,
-            cache_duration=100,
-        )
+        self.one = PyTgCalls(self.userbot1)
         self.userbot2 = Client(
             name="VanshikaAss2",
             api_id=config.API_ID,
             api_hash=config.API_HASH,
             session_string=str(config.STRING2),
         )
-        self.two = PyTgCalls(
-            self.userbot2,
-            cache_duration=100,
-        )
+        self.two = PyTgCalls(self.userbot2)
         self.userbot3 = Client(
             name="VanshikaAss3",
             api_id=config.API_ID,
             api_hash=config.API_HASH,
             session_string=str(config.STRING3),
         )
-        self.three = PyTgCalls(
-            self.userbot3,
-            cache_duration=100,
-        )
+        self.three = PyTgCalls(self.userbot3)
         self.userbot4 = Client(
             name="VanshikaAss4",
             api_id=config.API_ID,
             api_hash=config.API_HASH,
             session_string=str(config.STRING4),
         )
-        self.four = PyTgCalls(
-            self.userbot4,
-            cache_duration=100,
-        )
+        self.four = PyTgCalls(self.userbot4)
         self.userbot5 = Client(
             name="VanshikaAss5",
             api_id=config.API_ID,
             api_hash=config.API_HASH,
             session_string=str(config.STRING5),
         )
-        self.five = PyTgCalls(
-            self.userbot5,
-            cache_duration=100,
-        )
+        self.five = PyTgCalls(self.userbot5)
 
     async def register_manual_track(self, chat_id: int, vidid: str, title: str):
         await _load_history_db(chat_id)
@@ -945,11 +935,11 @@ class Call(PyTgCalls):
 
     async def pause_stream(self, chat_id: int):
         assistant = await group_assistant(self, chat_id)
-        await assistant.pause_stream(chat_id)
+        await assistant.pause(chat_id)
 
     async def resume_stream(self, chat_id: int):
         assistant = await group_assistant(self, chat_id)
-        await assistant.resume_stream(chat_id)
+        await assistant.resume(chat_id)
 
     async def stop_stream(self, chat_id: int):
         autoplay_busy.discard(int(chat_id))
@@ -958,42 +948,22 @@ class Call(PyTgCalls):
         assistant = await group_assistant(self, chat_id)
         try:
             await _clear_(chat_id)
-            await assistant.leave_group_call(chat_id)
-        except:
+            await assistant.leave_call(chat_id)
+        except Exception:
             pass
 
     async def stop_stream_force(self, chat_id: int):
         autoplay_busy.discard(int(chat_id))
         autoplay_buffer.pop(chat_id, None)
         await _save_history_db(chat_id)
-        try:
-            if config.STRING1:
-                await self.one.leave_group_call(chat_id)
-        except:
-            pass
-        try:
-            if config.STRING2:
-                await self.two.leave_group_call(chat_id)
-        except:
-            pass
-        try:
-            if config.STRING3:
-                await self.three.leave_group_call(chat_id)
-        except:
-            pass
-        try:
-            if config.STRING4:
-                await self.four.leave_group_call(chat_id)
-        except:
-            pass
-        try:
-            if config.STRING5:
-                await self.five.leave_group_call(chat_id)
-        except:
-            pass
+        for client in (self.one, self.two, self.three, self.four, self.five):
+            try:
+                await client.leave_call(chat_id)
+            except Exception:
+                pass
         try:
             await _clear_(chat_id)
-        except:
+        except Exception:
             pass
 
     async def speedup_stream(self, chat_id: int, file_path, speed, playing):
@@ -1007,48 +977,32 @@ class Call(PyTgCalls):
             if not os.path.isfile(out):
                 if str(speed) == str("0.5"):
                     vs = 2.0
-                if str(speed) == str("0.75"):
+                elif str(speed) == str("0.75"):
                     vs = 1.35
-                if str(speed) == str("1.5"):
+                elif str(speed) == str("1.5"):
                     vs = 0.68
-                if str(speed) == str("2.0"):
+                else:
                     vs = 0.5
                 proc = await asyncio.create_subprocess_shell(
                     cmd=(
-                        "ffmpeg "
-                        "-i "
-                        f"{file_path} "
-                        "-filter:v "
-                        f"setpts={vs}*PTS "
-                        "-filter:a "
-                        f"atempo={speed} "
-                        f"{out}"
+                        f"ffmpeg -i {file_path} "
+                        f"-filter:v setpts={vs}*PTS "
+                        f"-filter:a atempo={speed} {out}"
                     ),
                     stdin=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
                 await proc.communicate()
-            else:
-                pass
         else:
             out = file_path
         dur = await asyncio.get_event_loop().run_in_executor(None, check_duration, out)
         dur = int(dur)
         played, con_seconds = speed_converter(playing[0]["played"], speed)
         duration = seconds_to_min(dur)
-        stream = (
-            AudioVideoPiped(
-                out,
-                audio_parameters=HighQualityAudio(),
-                video_parameters=MediumQualityVideo(),
-                additional_ffmpeg_parameters=f"-ss {played} -to {duration}",
-            )
-            if playing[0]["streamtype"] == "video"
-            else AudioPiped(
-                out,
-                audio_parameters=HighQualityAudio(),
-                additional_ffmpeg_parameters=f"-ss {played} -to {duration}",
-            )
+        stream = _build_stream(
+            out,
+            video=playing[0]["streamtype"] == "video",
+            ffmpeg_params=f"-ss {played} -to {duration}",
         )
         if str(db[chat_id][0]["file"]) == str(file_path):
             await assistant.change_stream(chat_id, stream)
@@ -1071,13 +1025,13 @@ class Call(PyTgCalls):
         try:
             check = db.get(chat_id)
             check.pop(0)
-        except:
+        except Exception:
             pass
         await remove_active_video_chat(chat_id)
         await remove_active_chat(chat_id)
         try:
-            await assistant.leave_group_call(chat_id)
-        except:
+            await assistant.leave_call(chat_id)
+        except Exception:
             pass
 
     async def skip_stream(
@@ -1088,46 +1042,24 @@ class Call(PyTgCalls):
         image: Union[bool, str] = None,
     ):
         assistant = await group_assistant(self, chat_id)
-        if video:
-            stream = AudioVideoPiped(
-                link,
-                audio_parameters=HighQualityAudio(),
-                video_parameters=MediumQualityVideo(),
-            )
-        else:
-            stream = AudioPiped(link, audio_parameters=HighQualityAudio())
-        await assistant.change_stream(
-            chat_id,
-            stream,
-        )
+        stream = _build_stream(link, video=bool(video))
+        await assistant.change_stream(chat_id, stream)
 
     async def seek_stream(self, chat_id, file_path, to_seek, duration, mode):
         assistant = await group_assistant(self, chat_id)
-        stream = (
-            AudioVideoPiped(
-                file_path,
-                audio_parameters=HighQualityAudio(),
-                video_parameters=MediumQualityVideo(),
-                additional_ffmpeg_parameters=f"-ss {to_seek} -to {duration}",
-            )
-            if mode == "video"
-            else AudioPiped(
-                file_path,
-                audio_parameters=HighQualityAudio(),
-                additional_ffmpeg_parameters=f"-ss {to_seek} -to {duration}",
-            )
+        stream = _build_stream(
+            file_path,
+            video=mode == "video",
+            ffmpeg_params=f"-ss {to_seek} -to {duration}",
         )
         await assistant.change_stream(chat_id, stream)
 
     async def stream_call(self, link):
         assistant = await group_assistant(self, config.LOG_GROUP_ID)
-        await assistant.join_group_call(
-            config.LOG_GROUP_ID,
-            AudioVideoPiped(link),
-            stream_type=StreamType().pulse_stream,
-        )
+        stream = _build_stream(link, video=True)
+        await assistant.play(config.LOG_GROUP_ID, stream)
         await asyncio.sleep(0.2)
-        await assistant.leave_group_call(config.LOG_GROUP_ID)
+        await assistant.leave_call(config.LOG_GROUP_ID)
 
     async def join_call(
         self,
@@ -1140,20 +1072,9 @@ class Call(PyTgCalls):
         assistant = await group_assistant(self, chat_id)
         language = await get_lang(chat_id)
         _ = get_string(language)
-        if video:
-            stream = AudioVideoPiped(
-                link,
-                audio_parameters=HighQualityAudio(),
-                video_parameters=MediumQualityVideo(),
-            )
-        else:
-            stream = AudioPiped(link, audio_parameters=HighQualityAudio())
+        stream = _build_stream(link, video=bool(video))
         try:
-            await assistant.join_group_call(
-                chat_id,
-                stream,
-                stream_type=StreamType().pulse_stream,
-            )
+            await assistant.play(chat_id, stream)
         except NoActiveGroupCall:
             raise AssistantErr(_["call_8"])
         except AlreadyJoinedError:
@@ -1218,7 +1139,6 @@ class Call(PyTgCalls):
                 last_vidid = next_vid
                 last_by = "ᴀᴜᴛᴏᴘʟᴀʏ"
 
-                # 1. Check Telegram Cache Channel first (0 YouTube API calls!)
                 from_cache = False
                 file_path = await _cache_download(next_vid, video=video)
                 if file_path:
@@ -1247,18 +1167,7 @@ class Call(PyTgCalls):
 
                 try:
                     if client is not None:
-                        stream = (
-                            AudioVideoPiped(
-                                file_path,
-                                audio_parameters=HighQualityAudio(),
-                                video_parameters=MediumQualityVideo(),
-                            )
-                            if video
-                            else AudioPiped(
-                                file_path,
-                                audio_parameters=HighQualityAudio(),
-                            )
-                        )
+                        stream = _build_stream(file_path, video=video)
                         await client.change_stream(chat_id, stream)
                     else:
                         await self.skip_stream(chat_id, file_path, video=video)
@@ -1268,7 +1177,6 @@ class Call(PyTgCalls):
                     )
                     continue
 
-                # Save newly downloaded song to Telegram Cache Channel in background
                 if not from_cache and os.path.isfile(str(file_path)):
                     asyncio.create_task(
                         _cache_upload_bg(next_vid, file_path, next_title, next_dur, video)
@@ -1380,13 +1288,13 @@ class Call(PyTgCalls):
                     if played_ok:
                         return
                 await _clear_(chat_id)
-                return await client.leave_group_call(chat_id)
+                return await client.leave_call(chat_id)
         except Exception as e:
             LOGGER(__name__).warning(f"change_stream error: {e}")
             try:
                 await _clear_(chat_id)
-                return await client.leave_group_call(chat_id)
-            except:
+                return await client.leave_call(chat_id)
+            except Exception:
                 return
         else:
             queued = check[0]["file"]
@@ -1412,17 +1320,7 @@ class Call(PyTgCalls):
                         original_chat_id,
                         text=_["call_6"],
                     )
-                if video:
-                    stream = AudioVideoPiped(
-                        link,
-                        audio_parameters=HighQualityAudio(),
-                        video_parameters=MediumQualityVideo(),
-                    )
-                else:
-                    stream = AudioPiped(
-                        link,
-                        audio_parameters=HighQualityAudio(),
-                    )
+                stream = _build_stream(link, video=video)
                 try:
                     await client.change_stream(chat_id, stream)
                 except Exception:
@@ -1474,17 +1372,7 @@ class Call(PyTgCalls):
                 if not file_path:
                     return await mystic.edit_text(_["call_6"])
                 db[chat_id][0]["file"] = file_path
-                if video:
-                    stream = AudioVideoPiped(
-                        file_path,
-                        audio_parameters=HighQualityAudio(),
-                        video_parameters=MediumQualityVideo(),
-                    )
-                else:
-                    stream = AudioPiped(
-                        file_path,
-                        audio_parameters=HighQualityAudio(),
-                    )
+                stream = _build_stream(file_path, video=video)
                 try:
                     await client.change_stream(chat_id, stream)
                 except Exception as e:
@@ -1527,18 +1415,10 @@ class Call(PyTgCalls):
                 db[chat_id][0]["mystic"] = run
                 db[chat_id][0]["markup"] = "stream"
             elif "index_" in queued:
-                stream = (
-                    AudioVideoPiped(
-                        videoid,
-                        audio_parameters=HighQualityAudio(),
-                        video_parameters=MediumQualityVideo(),
-                    )
-                    if str(streamtype) == "video"
-                    else AudioPiped(videoid, audio_parameters=HighQualityAudio())
-                )
+                stream = _build_stream(videoid, video=str(streamtype) == "video")
                 try:
                     await client.change_stream(chat_id, stream)
-                except:
+                except Exception:
                     return await app.send_message(
                         original_chat_id,
                         text=_["call_6"],
@@ -1553,20 +1433,10 @@ class Call(PyTgCalls):
                 db[chat_id][0]["mystic"] = run
                 db[chat_id][0]["markup"] = "tg"
             else:
-                if video:
-                    stream = AudioVideoPiped(
-                        queued,
-                        audio_parameters=HighQualityAudio(),
-                        video_parameters=MediumQualityVideo(),
-                    )
-                else:
-                    stream = AudioPiped(
-                        queued,
-                        audio_parameters=HighQualityAudio(),
-                    )
+                stream = _build_stream(queued, video=video)
                 try:
                     await client.change_stream(chat_id, stream)
-                except:
+                except Exception:
                     return await app.send_message(
                         original_chat_id,
                         text=_["call_6"],
@@ -1625,16 +1495,14 @@ class Call(PyTgCalls):
 
     async def ping(self):
         pings = []
-        if config.STRING1:
-            pings.append(await self.one.ping)
-        if config.STRING2:
-            pings.append(await self.two.ping)
-        if config.STRING3:
-            pings.append(await self.three.ping)
-        if config.STRING4:
-            pings.append(await self.four.ping)
-        if config.STRING5:
-            pings.append(await self.five.ping)
+        for client in (self.one, self.two, self.three, self.four, self.five):
+            if getattr(client, "_app", None) is not None or client is self.one:
+                try:
+                    pings.append(await client.ping)
+                except Exception:
+                    pass
+        if not pings:
+            return "0.0"
         return str(round(sum(pings) / len(pings), 3))
 
     async def start(self):
@@ -1658,33 +1526,22 @@ class Call(PyTgCalls):
             await self.five.start()
 
     async def decorators(self):
-        @self.one.on_kicked()
-        @self.two.on_kicked()
-        @self.three.on_kicked()
-        @self.four.on_kicked()
-        @self.five.on_kicked()
-        @self.one.on_closed_voice_chat()
-        @self.two.on_closed_voice_chat()
-        @self.three.on_closed_voice_chat()
-        @self.four.on_closed_voice_chat()
-        @self.five.on_closed_voice_chat()
-        @self.one.on_left()
-        @self.two.on_left()
-        @self.three.on_left()
-        @self.four.on_left()
-        @self.five.on_left()
-        async def stream_services_handler(_, chat_id: int):
-            await self.stop_stream(chat_id)
+        clients = (self.one, self.two, self.three, self.four, self.five)
 
-        @self.one.on_stream_end()
-        @self.two.on_stream_end()
-        @self.three.on_stream_end()
-        @self.four.on_stream_end()
-        @self.five.on_stream_end()
-        async def stream_end_handler1(client, update: Update):
-            if not isinstance(update, StreamAudioEnded):
-                return
-            await self.change_stream(client, update.chat_id)
+        for client in clients:
+            @client.on_update(
+                filters.chat_update(
+                    ChatUpdate.Status.KICKED
+                    | ChatUpdate.Status.LEFT_GROUP
+                    | ChatUpdate.Status.CLOSED_VOICE_CHAT
+                )
+            )
+            async def stream_services_handler(c, update: Update):
+                await self.stop_stream(update.chat_id)
+
+            @client.on_update(filters.stream_end())
+            async def stream_end_handler(c, update: Update):
+                await self.change_stream(c, update.chat_id)
 
 
 Vanshika = Call()
