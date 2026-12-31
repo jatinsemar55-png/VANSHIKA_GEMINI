@@ -16,7 +16,7 @@ import aiohttp
 from pyrogram import Client
 from pyrogram.types import InlineKeyboardMarkup
 from pytgcalls import PyTgCalls, filters
-from pytgcalls.exceptions import NoActiveGroupCall, TelegramServerError
+from pytgcalls.exceptions import NoActiveGroupCall
 from pytgcalls.types import ChatUpdate, MediaStream, Update
 from pytgcalls.types.stream import AudioQuality, VideoQuality
 from youtubesearchpython.__future__ import VideosSearch
@@ -1073,11 +1073,12 @@ class Call(PyTgCalls):
             await assistant.play(chat_id, stream)
         except NoActiveGroupCall:
             raise AssistantErr(_["call_8"])
-        except TelegramServerError:
-            raise AssistantErr(_["call_10"])
         except Exception as e:
-            if "already" in str(e).lower():
+            msg = str(e).lower()
+            if "already" in msg:
                 raise AssistantErr(_["call_9"])
+            if "telegram" in msg or "server" in msg:
+                raise AssistantErr(_["call_10"])
             raise
         await add_active_chat(chat_id)
         await music_on(chat_id)
