@@ -16,7 +16,6 @@
 import asyncio
 from datetime import datetime
 from pyrogram.enums import ChatType
-from pytgcalls.exceptions import GroupCallNotFound
 import config
 from VanshikaMusic import app
 from VanshikaMusic.misc import db
@@ -68,15 +67,17 @@ async def auto_end():
                 continue
             chatss = autoend
             keys_to_remove = []
-            nocall = False
             for chat_id in chatss:
+                nocall = False
                 try:
                     users = len(await Vanshika.call_listeners(chat_id))
-                except GroupCallNotFound:
-                    users = 1
-                    nocall = True
-                except Exception:
-                    users = 100
+                except Exception as e:
+                    err_msg = str(e).lower()
+                    if "not found" in err_msg or "no active" in err_msg or "group call" in err_msg:
+                        users = 1
+                        nocall = True
+                    else:
+                        users = 100
                 timer = autoend.get(chat_id)
                 if users == 1:
                     res = await set_loop(chat_id, 0)
