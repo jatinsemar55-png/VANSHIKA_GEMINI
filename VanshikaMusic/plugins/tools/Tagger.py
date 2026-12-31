@@ -4,7 +4,7 @@ import os
 import re
 from pyrogram import filters
 from pyrogram.enums import ChatMemberStatus, ParseMode
-from pyrogram.types import Message
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from VanshikaMusic import app
 
@@ -31,6 +31,15 @@ if _env_owner.isdigit():
 
 SPAM_CHATS = set()
 
+_SMALL_CAPS_MAP = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "ᴀʙᴄᴅᴇғɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡxʏᴢᴀʙᴄᴅᴇғɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡxʏᴢ",
+)
+
+
+def _sc(text: str) -> str:
+    return text.translate(_SMALL_CAPS_MAP)
+
 
 def _mention_html(user) -> str:
     name = html.escape((user.first_name or "Member").strip())
@@ -50,15 +59,25 @@ async def _is_admin_or_owner(chat_id: int, user_id: int) -> bool:
         return False
 
 
+def _add_me_markup() -> InlineKeyboardMarkup:
+    username = (getattr(app, "username", None) or "").lstrip("@")
+    url = f"https://t.me/{username}?startgroup=true" if username else "https://t.me/"
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("𝔸𝕕𝕕 𝕄𝕖 ✦", url=url)]]
+    )
+
+
 async def _run_tag_loop(
     message: Message,
     mode: str,
     raw_text: str,
-    batch_size: int = 5,
+    batch_size: int = 10,
 ):
     chat_id = message.chat.id
     if chat_id in SPAM_CHATS:
-        return await message.reply_text("Tagging pehle se chal rahi hai.", quote=True)
+        return await message.reply_text(
+            f"✦ {_sc('tagging already running')}...", quote=True
+        )
 
     safe_text = html.escape(raw_text)
 
@@ -67,19 +86,34 @@ async def _run_tag_loop(
 
     if mode == "all":
         async for m in app.get_chat_members(chat_id):
-            if m.user and not m.user.is_bot and not m.user.is_deleted and m.user.id not in seen_ids:
+            if (
+                m.user
+                and not m.user.is_bot
+                and not m.user.is_deleted
+                and m.user.id not in seen_ids
+            ):
                 seen_ids.add(m.user.id)
                 members.append(m.user)
     elif mode == "admin":
         async for m in app.get_chat_members(
             chat_id, filter=filters.chat_members_filter.ADMINISTRATORS
         ):
-            if m.user and not m.user.is_bot and not m.user.is_deleted and m.user.id not in seen_ids:
+            if (
+                m.user
+                and not m.user.is_bot
+                and not m.user.is_deleted
+                and m.user.id not in seen_ids
+            ):
                 seen_ids.add(m.user.id)
                 members.append(m.user)
     elif mode == "owner":
         async for m in app.get_chat_members(chat_id):
-            if not m.user or m.user.is_bot or m.user.is_deleted or m.user.id in seen_ids:
+            if (
+                not m.user
+                or m.user.is_bot
+                or m.user.is_deleted
+                or m.user.id in seen_ids
+            ):
                 continue
             if (
                 m.status == ChatMemberStatus.OWNER
@@ -90,39 +124,48 @@ async def _run_tag_loop(
                 members.append(m.user)
 
     if not members:
-        return await message.reply_text("Tag karne ke liye koi user nahi mila.", quote=True)
+        return await message.reply_text(
+            f"✦ {_sc('no users found to tag')}.", quote=True
+        )
 
     SPAM_CHATS.add(chat_id)
     tagged_count = 0
-    header_label = {
-        "all": "ALL TAG",
-        "admin": "ADMIN TAG",
-        "owner": "OWNER TAG",
-    }.get(mode, "TAG")
+    total_batches = (len(members) + batch_size - 1) // batch_size
+
+    done_label = {
+        "all": _sc("all tags done"),
+        "admin": _sc("admin tags done"),
+        "owner": _sc("owner tags done"),
+    }.get(mode, _sc("tags done"))
 
     try:
-        for i in range(0, len(members), batch_size):
+        for batch_idx, i in enumerate(range(0, len(members), batch_size), start=1):
             if chat_id not in SPAM_CHATS:
                 break
 
             chunk = members[i : i + batch_size]
             tagged_count += len(chunk)
-            member_lines = "\n".join(f"◉ {_mention_html(u)}" for u in chunk)
+            member_lines = "\n".join(f"✦ {_mention_html(u)}" for u in chunk)
+            is_last = batch_idx == total_batches
 
             text = (
-                f"{safe_text}\n\n"
-                f"<blockquote>{member_lines}</blockquote>\n\n"
-                f"🏆 <b>{header_label} • TOTAL {tagged_count} USERS TAGS DONE...</b>"
+                f"<blockquote><b>{safe_text}</b></blockquote>\n"
+                f"<blockquote>{member_lines}</blockquote>"
             )
+            if is_last:
+                text += (
+                    f"\n✦ <b>{done_label} • {tagged_count} {_sc('tagged')}</b>"
+                )
 
             await app.send_message(
                 chat_id=chat_id,
                 text=text,
                 parse_mode=ParseMode.HTML,
-                reply_to_message_id=message.id,
+                reply_markup=_add_me_markup() if is_last else None,
                 disable_web_page_preview=True,
             )
-            await asyncio.sleep(2.5)
+            if not is_last:
+                await asyncio.sleep(2.5)
     finally:
         SPAM_CHATS.discard(chat_id)
 
@@ -138,7 +181,9 @@ async def tag_all_handler(_, message: Message):
     if not message.from_user or not await _is_admin_or_owner(
         message.chat.id, message.from_user.id
     ):
-        return await message.reply_text("Sirf Admins/Owner hi tag chala sakte hain.", quote=True)
+        return await message.reply_text(
+            f"✦ {_sc('admins and owner only')}.", quote=True
+        )
 
     if message.command and len(message.command) > 1:
         raw_text = message.text.split(None, 1)[1].strip()
@@ -147,53 +192,68 @@ async def tag_all_handler(_, message: Message):
     else:
         raw_text = "Sab aa jao!"
 
-    await _run_tag_loop(message, mode="all", raw_text=raw_text, batch_size=5)
+    await _run_tag_loop(message, mode="all", raw_text=raw_text, batch_size=10)
 
 
 @app.on_message(
-    filters.command(["admins", "admin", "staff", "admintag"]) & filters.group
+    filters.command(["atag", "admintag", "admins", "admin", "staff"]) & filters.group
 )
 async def tag_admins_handler(_, message: Message):
     if not message.from_user or not await _is_admin_or_owner(
         message.chat.id, message.from_user.id
     ):
-        return await message.reply_text("Sirf Admins/Owner hi admin tag chala sakte hain.", quote=True)
+        return await message.reply_text(
+            f"✦ {_sc('admins and owner only')}.", quote=True
+        )
 
     raw_text = (
         message.text.split(None, 1)[1].strip()
         if len(message.command) > 1
         else "Admins attention!"
     )
-    await _run_tag_loop(message, mode="admin", raw_text=raw_text, batch_size=5)
+    await _run_tag_loop(message, mode="admin", raw_text=raw_text, batch_size=10)
 
 
 @app.on_message(
-    filters.command(["owner", "owners", "sudo", "ownertag"]) & filters.group
+    filters.command(["otag", "ownertag", "owner", "owners", "sudo"]) & filters.group
 )
 async def tag_owner_handler(_, message: Message):
     if not message.from_user or not await _is_admin_or_owner(
         message.chat.id, message.from_user.id
     ):
-        return await message.reply_text("Sirf Admins/Owner hi owner tag chala sakte hain.", quote=True)
+        return await message.reply_text(
+            f"✦ {_sc('admins and owner only')}.", quote=True
+        )
 
     raw_text = (
         message.text.split(None, 1)[1].strip()
         if len(message.command) > 1
         else "Owner/Sudo attention!"
     )
-    await _run_tag_loop(message, mode="owner", raw_text=raw_text, batch_size=5)
+    await _run_tag_loop(message, mode="owner", raw_text=raw_text, batch_size=10)
 
 
 @app.on_message(
-    filters.command(["stopall", "cancelall", "tagoff", "stoptag", "cancel"])
+    filters.command(
+        [
+            "cancel",
+            "stopall",
+            "cancelall",
+            "tagoff",
+            "stoptag",
+            "stopadmin",
+            "stopowner",
+        ]
+    )
     & filters.group
 )
 async def stop_tag_handler(_, message: Message):
     if not message.from_user or not await _is_admin_or_owner(
         message.chat.id, message.from_user.id
     ):
-        return await message.reply_text("Sirf Admins/Owner hi tagging rok sakte hain.", quote=True)
+        return await message.reply_text(
+            f"✦ {_sc('admins and owner only')}.", quote=True
+        )
 
     SPAM_CHATS.discard(message.chat.id)
-    await message.reply_text("Tagging rok di gayi hai.", quote=True)
-    
+    await message.reply_text(f"✦ {_sc('tagging stopped')}.", quote=True)
