@@ -52,6 +52,11 @@ _HELP_EMOJIS = [
     "5226731292334235524",
     "5172834782823842584",
 ]
+_GAMES_EMOJIS = [
+    "5219834485389927168",
+    "5933749305155260825",
+    "5172834782823842584",
+]
 
 _SUPPORTS_ICON = (
     "icon_custom_emoji_id" in inspect.signature(InlineKeyboardButton.__init__).parameters
@@ -133,11 +138,85 @@ def private_panel(_):
         ],
         [
             _btn(
+                text="ɢᴀᴍᴇꜱ",
+                emoji_id=_pick(_GAMES_EMOJIS),
+                callback_data="games_menu_panel",
+                style=auto_color(),
+            ),
+            _btn(
                 text=_["S_B_4"],
                 emoji_id=_pick(_HELP_EMOJIS),
                 callback_data="settings_back_helper",
                 style=auto_color(),
-            )
+            ),
         ],
     ]
     return buttons
+
+
+def games_menu_panel():
+    return [
+        [
+            _btn(
+                text="ᴛɪᴄ-ᴛᴀᴄ-ᴛᴏᴇ",
+                emoji_id=_pick(_GAMES_EMOJIS),
+                callback_data="game_ttt_cmds",
+                style=auto_color(),
+            ),
+            _btn(
+                text="ᴍᴏʀᴇ ɢᴀᴍᴇꜱ",
+                emoji_id=_pick(_HELP_EMOJIS),
+                callback_data="game_more_soon",
+                style=auto_color(),
+            ),
+        ],
+        [
+            _btn(
+                text="ʙᴀᴄᴋ",
+                emoji_id=_pick(_SOURCE_EMOJIS),
+                callback_data="start_back_panel",
+                style=auto_color(),
+            ),
+        ],
+    ]
+
+
+def tictactoe_cmds_panel():
+    return [
+        [
+            _btn(
+                text="/ᴛᴛᴛ",
+                emoji_id=_pick(_GAMES_EMOJIS),
+                callback_data="ttt_cmd_info:ttt",
+                style=auto_color(),
+            ),
+            _btn(
+                text="/ᴊᴏɪɴ",
+                emoji_id=_pick(_ADD_EMOJIS),
+                callback_data="ttt_cmd_info:join",
+                style=auto_color(),
+            ),
+        ],
+        [
+            _btn(
+                text="/ᴄᴀɴᴄᴇʟ",
+                emoji_id=_pick(_SUPPORT_EMOJIS),
+                callback_data="ttt_cmd_info:cancel",
+                style=auto_color(),
+            ),
+            _btn(
+                text="/ʙᴏᴀʀᴅ",
+                emoji_id=_pick(_HELP_EMOJIS),
+                callback_data="ttt_cmd_info:board",
+                style=auto_color(),
+            ),
+        ],
+        [
+            _btn(
+                text="ʙᴀᴄᴋ ᴛᴏ ɢᴀᴍᴇꜱ",
+                emoji_id=_pick(_SOURCE_EMOJIS),
+                callback_data="games_menu_panel",
+                style=auto_color(),
+            ),
+        ],
+    ]
