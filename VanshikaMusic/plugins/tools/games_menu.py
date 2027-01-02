@@ -1,38 +1,48 @@
 from pyrogram import filters
+from pyrogram.enums import ParseMode
 from pyrogram.types import CallbackQuery, InlineKeyboardMarkup
 
 from VanshikaMusic import app
-from utils.inline.start import games_menu_panel, tictactoe_cmds_panel
+from VanshikaMusic.utils.inline.start import games_menu_panel, tictactoe_cmds_panel
 
 
 @app.on_callback_query(filters.regex(r"^games_menu_panel$"))
 async def games_menu_cb(_, query: CallbackQuery):
     text = (
-        "🎮 **ɢᴀᴍᴇꜱ ᴍᴇɴᴜ**\n\n"
-        "• **ᴛɪᴄ-ᴛᴀᴄ-ᴛᴏᴇ** — 2-ᴘʟᴀʏᴇʀ ɢʀᴏᴜᴘ ɢᴀᴍᴇ\n"
-        "• **ᴍᴏʀᴇ ɢᴀᴍᴇꜱ** — ꜱᴏᴏɴ"
+        "◈ <b>GAMES MODULE : [GROUP GAMES]</b>\n\n"
+        "<blockquote>🎮 <b>AVAILABLE GAMES</b> :\n"
+        "CHOOSE A GAME BUTTON BELOW.</blockquote>\n\n"
+        "✦ <b>QUICK INFO :</b>\n"
+        "• ❌⭕ : TIC-TAC-TOE (2 PLAYERS)\n"
+        "• ᴍᴏʀᴇ ɢᴀᴍᴇꜱ : COMING SOON\n\n"
+        "💫 <b>EXAMPLE :</b> TAP ❌⭕ TO VIEW COMMANDS"
     )
-    await query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(games_menu_panel()))
+    await query.message.edit_text(
+        text,
+        reply_markup=InlineKeyboardMarkup(games_menu_panel()),
+        parse_mode=ParseMode.HTML,
+    )
     await query.answer()
 
 
 @app.on_callback_query(filters.regex(r"^game_ttt_cmds$"))
 async def ttt_cmds_cb(_, query: CallbackQuery):
     text = (
-        "❌⭕ **ᴛɪᴄ-ᴛᴀᴄ-ᴛᴏᴇ ᴄᴏᴍᴍᴀɴᴅꜱ**\n\n"
-        "• `/ttt` — ꜱᴛᴀʀᴛ ᴀ ɴᴇᴡ ɢᴀᴍᴇ\n"
-        "• `/join` — ᴊᴏɪɴ ᴛʜᴇ ᴍᴀᴛᴄʜ\n"
-        "• `/cancel` — ᴄᴀɴᴄᴇʟ ᴄᴜʀʀᴇɴᴛ ɢᴀᴍᴇ\n"
-        "• `/board` — ꜱʜᴏᴡ ʙᴏᴀʀᴅ"
+        "◈ <b>TIC-TAC-TOE MODULE : [2 PLAYERS]</b>\n\n"
+        "<blockquote>❌⭕ <b>/ttt [REPLY / USER]</b> :\n"
+        "START A NEW TIC-TAC-TOE MATCH.</blockquote>\n\n"
+        "✦ <b>COMMANDS :</b>\n"
+        "• /join : JOIN THE OPEN MATCH.\n"
+        "• /cancel : CANCEL ACTIVE GAME.\n"
+        "• /board : SHOW CURRENT BOARD.\n\n"
+        "💫 <b>EXAMPLE :</b> /ttt @username"
     )
-    await query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(tictactoe_cmds_panel()))
+    await query.message.edit_text(
+        text,
+        reply_markup=InlineKeyboardMarkup(tictactoe_cmds_panel()),
+        parse_mode=ParseMode.HTML,
+    )
     await query.answer()
-
-
-@app.on_callback_query(filters.regex(r"^ttt_cmd_info:(.+)$"))
-async def ttt_cmd_alert(_, query: CallbackQuery):
-    cmd = query.matches[0].group(1)
-    await query.answer(f"Group mein /{cmd} likho!", show_alert=True)
 
 
 @app.on_callback_query(filters.regex(r"^game_more_soon$"))
