@@ -56,30 +56,26 @@ async def _transfer_steal(winner_id: int, winner_name: str, loser_id: int, loser
     l_doc = await _ensure_user(loser_id, loser_name)
 
     if _is_owner(loser_id):
-        stolen = 0
-    else:
-        loser_bal = int(l_doc.get("coins", 0))
-        stolen = min(STEAL_AMOUNT, loser_bal)
-        if stolen > 0:
-            await COINS_COL.update_one(
-                {"_id": loser_id},
-                {"$set": {"name": loser_name, "coins": loser_bal - stolen}},
-                upsert=True,
-            )
+        return STEAL_AMOUNT, True
 
-    if _is_owner(winner_id):
-        winner_bal_txt = "∞ (ᴏᴡɴᴇʀ)"
-    else:
+    loser_bal = int(l_doc.get("coins", 0))
+    stolen = min(STEAL_AMOUNT, loser_bal)
+    if stolen > 0:
+        await COINS_COL.update_one(
+            {"_id": loser_id},
+            {"$set": {"name": loser_name, "coins": loser_bal - stolen}},
+            upsert=True,
+        )
+
+    if not _is_owner(winner_id):
         new_w_bal = int(w_doc.get("coins", 0)) + stolen
         await COINS_COL.update_one(
             {"_id": winner_id},
             {"$set": {"name": winner_name, "coins": new_w_bal}},
             upsert=True,
         )
-        winner_bal_txt = str(new_w_bal)
 
-    loser_bal_txt = "∞ (ᴏᴡɴᴇʀ)" if _is_owner(loser_id) else str(max(0, int(l_doc.get("coins", 0)) - stolen))
-    return stolen, winner_bal_txt, loser_bal_txt
+    return stolen, False
 
 
 def _lobby_kb(gid: str):
@@ -102,15 +98,6 @@ def _board_kb(gid: str, board: list[str]):
         rows.append(row)
     rows.append([InlineKeyboardButton("🛑 ᴄᴀɴᴄᴇʟ ᴍᴀᴛᴄʜ", callback_data=f"xo_cancel:{gid}")])
     return InlineKeyboardMarkup(rows)
-
-
-def _end_kb():
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("🏆 ᴄᴏɴɢʀᴀᴛᴜʟᴀᴛɪᴏɴꜱ", callback_data="xo_noop"),
-            InlineKeyboardButton("🎵 ɢᴇᴍɪɴɪ ᴍᴜꜱɪᴄ", callback_data="xo_noop"),
-        ]
-    ])
 
 
 def _check_winner(board: list[str]):
@@ -142,8 +129,7 @@ async def start_ttt(_, message: Message):
     text = (
         f"🎵 **ɢᴇᴍɪɴɪ ᴍᴜꜱɪᴄ • ᴛɪᴄ-ᴛᴀᴄ-ᴛᴏᴇ**\n"
         f"❌ ᴘ1: **{p1.first_name}**\n"
-        f"⭕ ᴘ2: *ᴡᴀɪᴛɪɴɢ...*\n\n"
-        f"ᴊᴏɪɴ ᴍᴀᴛᴄʜ ᴅᴀʙᴀᴏ ᴛᴀʙʜɪ ɢᴀᴍᴇ ꜱʜᴜʀᴜ ʜᴏɢᴀ।"
+        f"⭕ ᴘ2: *ᴡᴀɪᴛɪɴɢ...*"
     )
     await message.reply_text(text, reply_markup=_lobby_kb(gid))
 
@@ -188,10 +174,7 @@ async def xo_cancel(_, cq: CallbackQuery):
     g["done"] = True
     GAMES.pop(gid, None)
     await cq.answer("ᴄᴀɴᴄᴇʟʟᴇᴅ!")
-    await cq.message.edit_text(
-        f"🛑 **ᴍᴀᴛᴄʜ ᴄᴀɴᴄᴇʟʟᴇᴅ** — {cq.from_user.first_name}",
-        reply_markup=_end_kb(),
-    )
+    await cq.message.edit_text(f"🛑 **ᴍᴀᴛᴄʜ ᴄᴀɴᴄᴇʟʟᴇᴅ** — {cq.from_user.first_name}")
 
 
 @app.on_callback_query(filters.regex(r"^xo_noop$"))
@@ -226,33 +209,24 @@ async def xo_move(_, cq: CallbackQuery):
         if winner == "X":
             w_id, w_name = g["x_id"], g["x_name"]
             l_id, l_name = g["o_id"], g["o_name"]
-            symbol = "❌"
         else:
             w_id, w_name = g["o_id"], g["o_name"]
             l_id, l_name = g["x_id"], g["x_name"]
-            symbol = "⭕"
 
-        stolen, w_bal, l_bal = await _transfer_steal(w_id, w_name, l_id, l_name)
-
-        text = (
-            f"🎵 **ɢᴇᴍɪɴɪ ᴍᴜꜱɪᴄ • ᴛɪᴄ-ᴛᴀᴄ-ᴛᴏᴇ**\n"
-            f"❌ {g['x_name']}  vs  ⭕ {g['o_name']}\n\n"
-            f"🎉 **ᴄᴏɴɢʀᴀᴛᴜʟᴀᴛɪᴏɴꜱ! ʏᴏᴜ ᴀʀᴇ ᴡɪɴɴᴇʀ!**\n"
-            f"{symbol} **{w_name}**  •  **+{stolen} ᴄᴏɪɴꜱ** (ꜱᴛᴏʟᴇɴ ꜰʀᴏᴍ {l_name})\n"
-            f"💰 {w_name}: **{w_bal}**  |  💸 {l_name}: **{l_bal}**"
+        stolen, loser_owner = await _transfer_steal(w_id, w_name, l_id, l_name)
+        line2 = (
+            f"💸 **{STEAL_AMOUNT} ᴄᴏɪɴꜱ** (ᴏᴡɴᴇʀ ꜱʜɪᴇʟᴅ — ɴᴏ ᴄᴜᴛ)"
+            if loser_owner
+            else f"💸 **{stolen} ᴄᴏɪɴꜱ** {l_name} ꜱᴇ ᴄᴜᴛ ʜᴏᴋᴇ {w_name} ᴋᴏ ᴍɪʟ ɢᴀʏᴇ।"
         )
-        await cq.message.edit_text(text, reply_markup=_end_kb())
+        text = f"🎉 **ᴄᴏɴɢʀᴀᴛᴜʟᴀᴛɪᴏɴꜱ!** {w_name}\n{line2}"
+        await cq.message.edit_text(text)
         return
 
     if winner == "DRAW":
         g["done"] = True
         GAMES.pop(gid, None)
-        text = (
-            f"🎵 **ɢᴇᴍɪɴɪ ᴍᴜꜱɪᴄ • ᴛɪᴄ-ᴛᴀᴄ-ᴛᴏᴇ**\n"
-            f"❌ {g['x_name']}  vs  ⭕ {g['o_name']}\n\n"
-            f"🤝 **ᴍᴀᴛᴄʜ ᴅʀᴀᴡ!**"
-        )
-        await cq.message.edit_text(text, reply_markup=_end_kb())
+        await cq.message.edit_text(f"🤝 **ᴍᴀᴛᴄʜ ᴅʀᴀᴡ!**\n❌ {g['x_name']}  vs  ⭕ {g['o_name']}")
         return
 
     g["turn"] = "O" if mark == "X" else "X"
